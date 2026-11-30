@@ -448,7 +448,7 @@ register-desire-store-cluster: check-kubectl ## Register a Desire Store cluster 
 
 .PHONY: unregister-desire-store-cluster
 unregister-desire-store-cluster: check-kubectl ## Unregister a Desire Store cluster partition (PARTITION=<dns-label>, or ALL=true for every partition)
-	@if [[ "$(ALL)" == "true" ]]; then ./scripts/desire-store-cluster.sh unregister --all; else ./scripts/desire-store-cluster.sh unregister "$(PARTITION)"; fi
+	@if [ "$(ALL)" = "true" ]; then ./scripts/desire-store-cluster.sh unregister --all; else ./scripts/desire-store-cluster.sh unregister "$(PARTITION)"; fi
 
 .PHONY: list-desire-store-clusters
 list-desire-store-clusters: check-kubectl ## List registered Desire Store cluster partitions
@@ -888,7 +888,7 @@ lint-shellcheck: ## Validate shell scripts with shellcheck
 		echo "WARN: shellcheck not installed, skipping"; \
 	fi
 .PHONY: validate-authorino
-validate-authorino: check-helm ## Validate internal TLS and the gateway templates
+validate-authorino: check-helm check-helmfile ## Validate internal TLS, the gateway templates and the tenant models
 	@./scripts/validate-authorino.sh
 
 .PHONY: validate-network-policies

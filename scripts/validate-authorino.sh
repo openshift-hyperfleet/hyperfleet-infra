@@ -27,6 +27,7 @@ render_gateway() {
         --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
         --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
         --set-string authorino.policy.wristband.audience=hyperfleet-api \
+        --set-json 'headers.strip=["x-hyperfleet-system","x-hyperfleet-identity","x-tenant-org","x-tenant-project","x-tenant-tenancy-ocid","x-tenant-compartment"]' \
         --set-string 'authorino.policy.identityProviders[0].name=human' \
         --set-string 'authorino.policy.identityProviders[0].issuerUrl=https://issuer.invalid/oidc' \
         --set-string 'authorino.policy.identityProviders[0].audience=hyperfleet-api' \
@@ -424,12 +425,70 @@ for removed_key in authorino.mode=EDGE authorino.enabled=true authorino.policy.w
     fi
 done
 
+# The tenant models live in the Helmfile values (api-gateway.yaml.gotmpl) and
+# are chosen by TENANT_MODEL, so they are tested through a Helmfile render of the
+# API gateway release.
+command -v helmfile >/dev/null 2>&1 || {
+    echo "ERROR: helmfile is required for the tenant model checks" >&2
+    exit 1
+}
+render_api_gateway() {
+    TENANT_MODEL="$1" NAMESPACE=hf-validate-tenant RUN_ID=hf-validate-tenant OIDC_ISSUER_MODE=mock OIDC_ISSUER_URL='' \
+        helmfile -f helmfile/helmfile.yaml.gotmpl -e e2e-kind -l name=hyperfleet-gateway template --skip-deps 2>&1
+}
+for model in onprem oracle; do
+    if ! out=$(render_api_gateway "$model"); then
+        echo "ERROR: render failed for tenant model $model" >&2
+        echo "$out" >&2
+        exit 1
+    fi
+    assert_filter_order "$out" \
+        "x-hyperfleet-identity must retain its email mapping" \
+        '"x-hyperfleet-identity":' \
+        'selector: auth.identity.email'
+    case "$model" in
+        onprem)
+            required_header=x-tenant-org
+            required_claim=org_id
+            optional_header=x-tenant-project
+            optional_claim=project_id
+            other_header=x-tenant-compartment
+            ;;
+        oracle)
+            required_header=x-tenant-tenancy-ocid
+            required_claim=tenancy_ocid
+            optional_header=x-tenant-compartment
+            optional_claim=compartment_id
+            other_header=x-tenant-project
+            ;;
+    esac
+    assert_filter_order "$out" \
+        "the $model required tenant header must map its claim" \
+        "\"$required_header\":" \
+        "selector: auth.identity.$required_claim"
+    awk -v header="$optional_header" -v claim="$optional_claim" '
+        index($0, sprintf("%c%s%c:", 34, header, 34)) > 0 || index($0, header ":") > 0 { found_header = 1 }
+        found_header && /when:/ { found_when = 1 }
+        found_header && $0 ~ "selector: auth.identity." claim { found_claim = 1 }
+        END { exit !(found_header && found_when && found_claim) }
+    ' <<<"$out" || {
+        echo "ERROR: optional tenant header is not when-gated for the $model model" >&2
+        exit 1
+    }
+    assert_not_contains "$out" "\"$other_header\":" \
+        "the $model model sets the other model's $other_header header"
+done
+if render_api_gateway bogus >/dev/null 2>&1; then
+    echo "ERROR: invalid tenant model was accepted" >&2
+    exit 1
+fi
+
 # Wristband claims, success headers and extra authorization rules pass through
 # from the values in order, with their bodies unchanged: the tenant models live
 # in the Helmfile values (api-gateway.yaml.gotmpl), not in the chart.
 claims_out=$(render_gateway \
     --set-json 'authorino.policy.wristband.claims=[{"name":"sub","expression":"machine()"}, {"name":"hf_identity","selector":"auth.identity.hf_identity"}]' \
-    --set-json 'authorino.policy.responseHeaders=[{"name":"x-claim-echo","when":[{"selector":"auth.identity.email","operator":"neq","value":""}],"plain":{"selector":"auth.identity.email"}}, {"name":"x-extra","value":"fixed"}]' \
+    --set-json 'authorino.policy.responseHeaders=[{"name":"x-claim-echo","when":[{"selector":"auth.identity.hf_system","operator":"neq","value":""}],"plain":{"selector":"auth.identity.email"}}, {"name":"x-extra","value":"fixed"}]' \
     --set-json 'authorino.policy.extraAuthorization=[{"name":"require-org","when":[{"selector":"auth.identity.hf_system","operator":"neq","value":"true"}],"patternMatching":{"patterns":[{"selector":"auth.identity.org_id","operator":"neq","value":""}]}}]')
 assert_contains "$claims_out" 'expression: machine()' 'a wristband claims expression does not pass through'
 assert_contains "$claims_out" 'selector: auth.identity.hf_identity' 'a wristband claims selector does not pass through'
@@ -495,9 +554,9 @@ second_gateway_args=(
     --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["adapter2-hyperfleet-adapter"]'
     --set-string authorino.policy.wristband.audience=hyperfleet-desire-store
     --set-string authorino.policy.wristband.signingKeySecretName=desire-store-wristband-signing-key
-    --set-json 'authorino.policy.wristband.claims=[{"name":"sub","selector":"auth.identity.user.username"},{"name":"hf_caller_class","value":"fleet-scoped"},{"name":"hf_partition","expression":"request.path.split('/')[6]"}]'
+    --set-json 'authorino.policy.wristband.claims=[{"name":"sub","selector":"auth.identity.user.username"},{"name":"hf_caller_class","value":"fleet-scoped"},{"name":"hf_partition","expression":"request.path.split(\u0027/\u0027)[6]"}]'
     --set-json 'authorino.policy.responseHeaders=[{"name":"x-hf-caller-class","plain":{"value":"fleet-scoped"}},{"name":"x-hf-partition","plain":{"expression":"request.path.length() > 0"}}]'
-    --set-json 'authorino.policy.extraAuthorization=[{"name":"require-partition-path","patternMatching":{"patterns":[{"predicate":"request.path.matches(^/partitions/.*)"}]}}]'
+    --set-json 'authorino.policy.extraAuthorization=[{"name":"require-partition-path","patternMatching":{"patterns":[{"predicate":"request.path.matches(\u0027^/api/hyperfleet/desire-store/v1/partitions/[a-z0-9]([-a-z0-9]*[a-z0-9])?(/[^.%/][^/]*)*/?\u0027)"}]}}]'
 )
 if ! first_out=$(render_gateway --namespace default); then
     echo "ERROR: render failed for the first gateway release" >&2
@@ -610,13 +669,17 @@ assert_not_contains "$second_out" 'secretName: hyperfleet-desire-store-server-ce
     'second gateway: the upstream serving Secret renders although upstream.tls is false'
 assert_not_contains "$second_out" 'name: desire-store-gateway-upstream$' \
     'second gateway: the upstream BackendTLSPolicy renders although upstream.tls is false'
+assert_contains "$second_out" "expression: request.path.split('/')\[6\]" \
+    'second gateway: the partition claim expression loses its CEL string quotes'
+assert_contains "$second_out" 'predicate: request.path.matches' \
+    'second gateway: the partition path predicate does not pass through'
 assert_contains "$second_out" 'name: desire-store-gateway-authorino$' \
     'second gateway: the Authorino BackendTLSPolicy is dropped with upstream.tls'
 assert_not_contains "$second_out" 'certificate/hyperfleet-desire-store ' \
     'second gateway: the waiter waits on the upstream cert although upstream.tls is false'
 assert_contains "$second_out" 'certificate/desire-store-gateway-ca ' \
     'second gateway: the waiter no longer waits on the release CA'
-first_waiter=$(rendered_document "$first_out" Job | grep -c 'certificate/hyperfleet-api ')
+first_waiter=$(rendered_document "$first_out" Job | grep -c 'certificate/hyperfleet-api ' || true)
 [[ "$first_waiter" == 1 ]] || {
     echo "ERROR: the general gateway waiter does not wait on the upstream cert" >&2
     exit 1
@@ -691,7 +754,7 @@ assert_not_contains "$second_netpol" 'app.kubernetes.io/component' \
     'second gateway: the NetworkPolicy keeps a label it did not set'
 
 # The header the wristband leaves in: the default and a custom name (the Desire Store).
-custom_out=$(render_gateway --set-string authorino.wristbandHeader=x-wristband)
+custom_out=$(render_gateway --set-string authorino.wristbandHeader=x-wristband --set-json 'headers.strip=["x-wristband"]')
 custom_eep=$(rendered_document "$custom_out" EnvoyExtensionPolicy)
 assert_contains "$custom_eep" 'replace("x-wristband", token)' 'a custom wristband header is not written'
 assert_contains "$custom_eep" 'remove("authorization")' 'a custom wristband header leaves the caller authorization in place'
@@ -707,11 +770,10 @@ assert_contains "$(rendered_document "$policy_null_out" EnvoyExtensionPolicy)" '
     'a release with no policy and a custom wristband header renders no hand-off'
 assert_not_contains "$policy_null_out" '^kind: AuthConfig$' 'a release with policy: null renders an AuthConfig'
 test_wristband_lua "$(wristband_lua "$policy_null_out")" x-wristband
-once=$(rendered_document "$(render_gateway --set-string authorino.wristbandHeader=x-wristband --set 'headers.stripOverride={x-wristband}')" ClientTrafficPolicy)
-[[ "$(stripped_headers "$once" | grep -c '^x-wristband$')" == 1 ]] || {
-    echo "ERROR: a header in both stripOverride and wristbandHeader is stripped twice" >&2
+if render_gateway --set 'headers.strip={x-wristband,x-wristband}' >/dev/null 2>&1; then
+    echo "ERROR: a header listed twice in headers.strip was accepted" >&2
     exit 1
-}
+fi
 for bad_header in 'X_Wristband' 'x wristband' 'x-wristband"' ''; do
     if render_gateway --set-string "authorino.wristbandHeader=$bad_header" >/dev/null 2>&1; then
         echo "ERROR: authorino.wristbandHeader=$bad_header was accepted" >&2
@@ -719,8 +781,8 @@ for bad_header in 'X_Wristband' 'x wristband' 'x-wristband"' ''; do
     fi
 done
 # Stripping authorization before authorization would deny every request.
-if render_gateway --set 'headers.stripOverride={authorization}' >/dev/null 2>&1; then
-    echo "ERROR: authorization in headers.stripOverride was accepted" >&2
+if render_gateway --set 'headers.strip={authorization}' >/dev/null 2>&1; then
+    echo "ERROR: authorization in headers.strip was accepted" >&2
     exit 1
 fi
 second_eep=$(rendered_document "$second_out" EnvoyExtensionPolicy)
@@ -823,24 +885,19 @@ retry_policies=$(awk '/^---$/ { n++ } { doc[n] = doc[n] $0 "\n" } END { for (i i
     exit 1
 }
 
-# The identity and tenant headers are always stripped. headers.stripOverride only
-# adds to them, so an override can never leave a trusted header forgeable.
-override_out=$(render_gateway --set 'headers.stripOverride={x-extra,x-hyperfleet-system}')
-override_headers=$(stripped_headers "$(rendered_document "$override_out" ClientTrafficPolicy)")
-for header in x-tenant-org x-tenant-project x-tenant-tenancy-ocid x-tenant-compartment \
-    x-hyperfleet-system x-hyperfleet-identity x-extra; do
-    grep -qx -- "$header" <<<"$override_headers" || {
-        echo "ERROR: $header is not stripped when headers.stripOverride is set" >&2
-        exit 1
-    }
-done
-[[ "$(grep -cx -- x-hyperfleet-system <<<"$override_headers")" -eq 1 ]] || {
-    echo "ERROR: a header listed in both the fixed list and headers.stripOverride is stripped twice" >&2
+# Nothing is stripped by default: headers.strip is exactly what is removed.
+none_out=$(helm template gw "$GATEWAY_CHART" --namespace default --set authorino.policy=null \
+    --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR")
+assert_not_contains "$(rendered_document "$none_out" ClientTrafficPolicy)" '^  headers:$' \
+    'headers are stripped although headers.strip is empty'
+strip_out=$(render_gateway --set-json 'headers.strip=["x-extra"]')
+[[ "$(stripped_headers "$(rendered_document "$strip_out" ClientTrafficPolicy)")" == x-extra ]] || {
+    echo "ERROR: headers.strip is not exactly what the ClientTrafficPolicy removes" >&2
     exit 1
 }
-# The Gateway is named after the release, so neither the old strip list nor a
-# gateway name is a value any more.
-for removed_key in 'headers.strip={x-only}' 'gateway.name=custom'; do
+# The schema rejects unknown values: the Gateway is named after the release, and
+# headers.stripOverride does not exist.
+for removed_key in 'headers.stripOverride={x-only}' 'gateway.name=custom'; do
     if render_gateway --set "$removed_key" >/dev/null 2>&1; then
         echo "ERROR: the removed value ${removed_key%%=*} was accepted" >&2
         exit 1
@@ -859,29 +916,41 @@ assert_not_contains "$default_out" 'rateLimit:' 'a BackendTrafficPolicy rate lim
 # Both layers. beforeAuth is the EnvoyPatchPolicy (a second local rate limit
 # filter before ext_authz), afterAuth is the BackendTrafficPolicy's own local
 # limit; the two never collide because each carries its actions in its own
-# per-filter config. The headers afterAuth keys on join the pre-auth strip list.
-rl='traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"header":"host","perValue":true,"requests":50,"unit":"Minute"},{"header":"authorization","perValue":true,"requests":10,"unit":"Second"},{"missingHeader":"authorization","requests":1,"unit":"Second"}],"afterAuth":[{"header":"x-hf-caller-class","value":"remote-applier","requests":500,"unit":"Second"},{"header":"x-hf-partition","perValue":true,"requests":50,"unit":"Hour"}]}'
+# per-filter config. The headers afterAuth keys on are not stripped unless listed
+# in headers.strip.
+rl='traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"missingHeader":"authorization","requests":2,"unit":"Minute"}],"afterAuth":[{"header":"x-hf-caller-class","value":"remote-applier","requests":500,"unit":"Second"},{"header":"x-hf-partition","perValue":true,"requests":50,"unit":"Hour"}]}'
 rl_out=$(render_gateway --set-json "$rl")
 rl_epp=$(rendered_document "$rl_out" EnvoyPatchPolicy)
-assert_contains "$rl_epp" 'path: /default_filter_chain/filters/0/typed_config/http_filters/0' \
+assert_contains "$rl_epp" 'jsonPath: "$.default_filter_chain.filters\[0\].typed_config.http_filters"' \
+    'the pre-auth filter is not inserted into the default filter chain of an HTTP listener'
+assert_contains "$rl_epp" '^        path: /0$' \
     'the pre-auth filter is not inserted at the front of the HTTP filter chain'
 assert_contains "$rl_epp" 'name: envoy.filters.http.local_ratelimit/gw-hyperfleet-gateway-preauth' \
     'the pre-auth filter is not named after its release'
-assert_contains "$rl_epp" 'path: /virtual_hosts/0/routes/4/typed_per_filter_config/envoy.filters.http.local_ratelimit~1gw-hyperfleet-gateway-preauth' \
-    'the per-route pre-auth config does not cover every route of the HTTPRoute'
+assert_not_contains "$rl_epp" 'typed_per_filter_config' \
+    'the pre-auth config is per route: every route would get its own buckets'
+assert_contains "$rl_epp" 'rate_limits:' 'the pre-auth config is not in the listener-level filter'
+assert_contains "$rl_epp" 'max_tokens: 10000' 'the pre-auth filter has no default token bucket'
+# A TLS listener keeps its HTTP connection manager in filter_chains, an
+# unauthenticated listener gets no patch; every chain is selected by jsonPath.
+tls_listeners='gateway.listeners=[{"name":"http","port":8000,"protocol":"HTTP"},{"name":"https","port":8443,"protocol":"HTTPS","tls":{"mode":"Terminate","certificateRefs":[{"name":"c"}]}},{"name":"acme","port":80,"protocol":"HTTP","authenticated":false}]'
+tls_epp=$(rendered_document "$(render_gateway --set-json "$rl" --set-json "$tls_listeners")" EnvoyPatchPolicy)
+assert_contains "$tls_epp" 'name: default/gw-hyperfleet-gateway/https' 'an HTTPS listener gets no pre-auth patch'
+assert_contains "$tls_epp" 'jsonPath: "$.filter_chains\[\*\].filters\[0\].typed_config.http_filters"' \
+    'an HTTPS listener is not patched in every filter chain'
+assert_not_contains "$tls_epp" 'name: default/gw-hyperfleet-gateway/acme' 'an unauthenticated listener gets a pre-auth patch'
 assert_contains "$rl_epp" 'remote_address: {}' 'a sourceIP rule does not use the remote address action'
-assert_contains "$rl_epp" 'descriptor_key: preauth_rule_1' 'a perValue rule has no request_headers action'
+assert_not_contains "$rl_epp" 'request_headers' 'the before-auth layer keys on a client-chosen header'
 assert_contains "$rl_epp" 'expect_match: false' 'a missingHeader rule does not invert the header match'
 assert_contains "$rl_epp" 'max_tokens: 20' 'a rule bucket does not carry the configured requests'
 assert_contains "$rl_epp" 'fill_interval: 60s' 'a rule bucket does not carry the configured unit'
 assert_contains "$rl_out" 'type: Local' 'the after-auth layer is not a local rate limit'
 assert_contains "$rl_out" 'type: Distinct' 'a perValue after-auth rule does not select Distinct'
 assert_contains "$rl_out" 'type: Exact' 'a value after-auth rule does not select Exact'
-assert_contains "$rl_out" 'shared: true' 'the after-auth rules are not shared across the route rules'
 rl_ctp=$(rendered_document "$rl_out" ClientTrafficPolicy)
-assert_contains "$rl_ctp" '- x-hf-caller-class' 'an after-auth header is not stripped from client requests'
-assert_contains "$rl_ctp" '- x-hf-partition' 'an after-auth header is not stripped from client requests'
-rl_override=$(grep -c 'HYPERFLEET-LMT-001' <<<"$rl_out")
+assert_not_contains "$rl_ctp" '- x-hf-caller-class' 'an after-auth header is stripped without being listed in headers.strip'
+assert_not_contains "$rl_ctp" '- x-hf-partition' 'an after-auth header is stripped without being listed in headers.strip'
+rl_override=$(grep -c 'HYPERFLEET-LMT-001' <<<"$rl_out" || true)
 [[ "$rl_override" == 2 ]] || {
     echo "ERROR: the 429 problem-type body does not render on both BackendTrafficPolicies" >&2
     exit 1
@@ -889,17 +958,27 @@ rl_override=$(grep -c 'HYPERFLEET-LMT-001' <<<"$rl_out")
 assert_contains "$rl_out" 'Retry-After' 'the 429 response carries no Retry-After'
 assert_contains "$rl_out" '%REQ(:PATH)%' 'the 429 body has no per-request instance'
 
+# Two sourceIP rules would render the same Envoy descriptor, which Envoy rejects.
+if render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"sourceIP":true,"requests":5,"unit":"Minute"}]}' >/dev/null 2>&1; then
+    echo "ERROR: two sourceIP beforeAuth rules were accepted" >&2
+    exit 1
+fi
+render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"missingHeader":"authorization","requests":1,"unit":"Second"},{"missingHeader":"x-api-key","requests":1,"unit":"Second"}]}' >/dev/null \
+    || { echo "ERROR: one sourceIP rule with several missingHeader rules was rejected" >&2; exit 1; }
 # A second gateway with rate limiting draws no object name from the first.
 rl_second=$(helm template ds "$GATEWAY_CHART" --namespace default "${second_gateway_args[@]}" --set-json "$rl" 2>&1)
 assert_not_contains "$rl_second" 'gw-hyperfleet-gateway' 'the rate-limited second gateway reuses the first gateway names'
 assert_contains "$rl_second" 'name: desire-store-gateway-preauth-ratelimit' \
     'the second gateway pre-auth rate limit is not named after its release'
 
-# The schema pins the rule grammar: exactly one selector, and a header rule
-# carries exactly one of value or perValue.
+# The schema pins the rule grammar. beforeAuth accepts only the source IP and a
+# missing header: the client chooses every other header before authorization.
 for bad_rl in \
     'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"header":"x","requests":1,"unit":"Second"}]}' \
     'traffic.rateLimit={"beforeAuth":[{"header":"x","value":"y","perValue":true,"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"host","perValue":true,"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"authorization","value":"Bearer x","requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"missingHeader":"authorization","perValue":true,"requests":1,"unit":"Second"}]}' \
     'traffic.rateLimit={"beforeAuth":[{"header":"x","requests":1,"unit":"Second"}]}' \
     'traffic.rateLimit={"beforeAuth":[{"requests":1,"unit":"Second"}]}' \
     'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":0,"unit":"Second"}]}' \
@@ -914,7 +993,8 @@ for bad_rl in \
 done
 
 # A machine-only policy (no identityProviders) is valid: the fleet AuthConfig
-# uses it. A policy with neither providers nor machineIdentity is rejected.
+# uses it. A policy without machineIdentity is rejected: every gateway serves
+# machine callers, so their TokenReview allow-list must always be declared.
 machine_only=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 \
     --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
     --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"general"}' \
@@ -923,7 +1003,10 @@ machine_only=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hype
     --set-string authorino.policy.wristband.audience=hyperfleet-desire-store \
     --set-string authorino.policy.wristband.signingKeySecretName=desire-store-wristband-signing-key)
 assert_not_contains "$machine_only" 'jwt:' 'a machine-only policy renders a human provider'
-assert_contains "$machine_only" 'hyperfleet-desire-store' 'a machine-only policy drops its TokenReview audience'
+# The TokenReview audience is the list item under audiences:; the wristband audience
+# renders as a claim value, so it cannot satisfy this assertion.
+assert_filter_order "$machine_only" 'a machine-only policy drops its TokenReview audience' \
+    'audiences:' '- "hyperfleet-desire-store"'
 if render_gateway --set 'authorino.policy.machineIdentity=null' >/dev/null 2>&1; then
     echo "ERROR: a policy without machineIdentity was accepted" >&2
     exit 1
@@ -931,9 +1014,20 @@ fi
 
 # ─── Desire Store cluster registration ────────────────────────────────────────
 # The binding shape the register script applies (the operator's, HYPERFLEET-1831,
-# until it lands). Rendered offline: the wristband block falls back to placeholders.
-binding_yaml=$(NAMESPACE=default ./scripts/desire-store-cluster.sh \
-    render p1 --service-account system:serviceaccount:default:applier 2>/dev/null)
+# until it lands). render builds it from its arguments alone, so a kubectl that
+# fails the test when called proves it never reads the cluster.
+ds_render_args=(--service-account system:serviceaccount:default:applier
+    --issuer https://authorino.example/wristband --token-duration 300
+    --signing-key wristband-key-a --signing-key wristband-key-b --audience wristband-audience)
+no_kubectl_dir=$(mktemp -d)
+printf '#!/bin/sh\necho "render called kubectl" >&2\nexit 99\n' >"$no_kubectl_dir/kubectl"
+chmod +x "$no_kubectl_dir/kubectl"
+binding_yaml=$(PATH="$no_kubectl_dir:$PATH" NAMESPACE=default ./scripts/desire-store-cluster.sh \
+    render p1 "${ds_render_args[@]}" 2>&1) || {
+    echo "ERROR: render failed without a cluster: $binding_yaml" >&2
+    exit 1
+}
+rm -rf "$no_kubectl_dir"
 assert_contains "$binding_yaml" '^  name: desire-store-p1$' 'the binding is not named after its partition'
 assert_contains "$binding_yaml" 'hyperfleet.io/desire-store: "true"' 'the binding has no Desire Store shard label'
 assert_contains "$binding_yaml" 'hyperfleet.io/desire-store-partition: "p1"' 'the binding has no partition label'
@@ -941,25 +1035,53 @@ assert_contains "$binding_yaml" '- p1.desire-store' 'the binding does not serve 
 assert_contains "$binding_yaml" '- hyperfleet-desire-store' 'the binding does not require the dedicated TokenReview audience'
 assert_contains "$binding_yaml" 'value: system:serviceaccount:default:applier' \
     'the binding does not restrict to the registered service account'
-assert_contains "$binding_yaml" "partitions/p1(/.*)?\$'" \
+assert_contains "$binding_yaml" "partitions/p1(/\[\^.%/]\[\^/]\*)\*/?\$'" \
     'the binding does not pin the path partition to the registered one'
 assert_contains "$binding_yaml" 'value: remote-applier' 'the binding sets no caller class'
-assert_contains "$binding_yaml" 'value: p1' 'the binding sets no partition claim'
+assert_contains "$binding_yaml" 'value: "p1"' 'the binding sets no partition claim'
 assert_contains "$binding_yaml" 'selector: auth.identity.user.username' 'the binding identity does not come from TokenReview'
-assert_contains "$binding_yaml" 'placeholder-key' 'the offline render does not stub the wristband keys'
+assert_contains "$binding_yaml" 'issuer: https://authorino.example/wristband' 'the binding does not carry the issuer argument'
+assert_contains "$binding_yaml" 'tokenDuration: 300' 'the binding does not carry the token duration argument'
+assert_contains "$binding_yaml" 'signingKeyRefs: \[{"name":"wristband-key-a","algorithm":"RS256"},{"name":"wristband-key-b","algorithm":"RS256"}\]' \
+    'the binding does not carry the signing keys in order'
+assert_contains "$binding_yaml" 'value: wristband-audience' 'the binding does not carry the audience argument'
+assert_not_contains "$binding_yaml" 'placeholder' 'the binding carries a placeholder value'
+# Every wristband argument is required for render, and register takes none.
+for omit in --issuer --token-duration --signing-key --audience; do
+    args=()
+    skip=0
+    for arg in "${ds_render_args[@]}"; do
+        if ((skip)); then skip=0; continue; fi
+        if [[ "$arg" == "$omit" ]]; then skip=1; continue; fi
+        args+=("$arg")
+    done
+    if NAMESPACE=default ./scripts/desire-store-cluster.sh render p1 "${args[@]}" >/dev/null 2>&1; then
+        echo "ERROR: render accepted a missing $omit" >&2
+        exit 1
+    fi
+done
+if NAMESPACE=default ./scripts/desire-store-cluster.sh register p1 "${ds_render_args[@]}" >/dev/null 2>&1; then
+    echo "ERROR: register accepted the render-only wristband arguments" >&2
+    exit 1
+fi
 # The cleanup selector must never match the chart-rendered fleet AuthConfig: it
 # selects the partition label, which only the script's bindings carry.
 assert_not_contains "$second_authconfig" 'hyperfleet.io/desire-store-partition' \
     'the fleet AuthConfig carries the partition label cleanup selects'
 # Input validation: a bad partition and a foreign-namespace SA are rejected.
 if NAMESPACE=default ./scripts/desire-store-cluster.sh \
-    render 'Bad_Partition' --service-account system:serviceaccount:default:applier >/dev/null 2>&1; then
+    render 'Bad_Partition' "${ds_render_args[@]}" >/dev/null 2>&1; then
     echo "ERROR: a non-DNS-label partition was accepted" >&2
     exit 1
 fi
 if NAMESPACE=default ./scripts/desire-store-cluster.sh \
-    render p1 --service-account system:serviceaccount:other-ns:applier >/dev/null 2>&1; then
+    render p1 --service-account system:serviceaccount:other-ns:applier --issuer https://a.b --token-duration 300 --signing-key k --audience a >/dev/null 2>&1; then
     echo "ERROR: a service account from another namespace was accepted" >&2
+    exit 1
+fi
+if NAMESPACE=default ./scripts/desire-store-cluster.sh \
+    render policy "${ds_render_args[@]}" >/dev/null 2>&1; then
+    echo "ERROR: a partition whose binding takes the fleet AuthConfig's name was accepted" >&2
     exit 1
 fi
 

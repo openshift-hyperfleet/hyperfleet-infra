@@ -53,10 +53,12 @@ envoyProxy:
     type: ClusterIP
     annotations: {}
 
-# Extra client-supplied headers to strip before authorization; the identity and
-# tenant headers are always stripped.
+# Client-supplied headers to strip before authorization. Nothing is stripped by
+# default: list every header the release's Authorino sets (identity, tenant, a
+# custom authorino.wristbandHeader, the afterAuth rate-limit keys) so a client
+# cannot forge them. `authorization` is rejected.
 headers:
-  stripOverride: []
+  strip: []
 
 traffic:
   # Only idempotent methods are retried; POST would surface a spurious 409 and
@@ -77,18 +79,19 @@ traffic:
   rateLimit: null
   # beforeAuth is an EnvoyPatchPolicy: a second local rate limit filter patched
   #   in before ext_authz, so its buckets also count the requests Authorino
-  #   denies. It depends on Envoy Gateway's generated xDS layout.
+  #   denies. It depends on Envoy Gateway's generated xDS layout. Only the
+  #   source IP and a missing header can key it: every other header is chosen by
+  #   the client before authorization, so a bucket on it is unbounded.
   # afterAuth is the BackendTrafficPolicy's own local rate limit, which runs
-  #   after ext_authz and keys on the headers Authorino sets; those headers are
-  #   stripped from client requests, so they cannot be forged.
+  #   after ext_authz and keys on the headers Authorino sets. They are not stripped
+  #   from client requests automatically: list them in headers.strip so
+  #   they cannot be forged.
   # rateLimit:
   #   beforeAuth:
   #     - {sourceIP: true, requests: 20, unit: Second}                # a bucket per client IP
-  #     - {header: host, perValue: true, requests: 50, unit: Second}   # a bucket per Host value
-  #     - {header: authorization, perValue: true, requests: 10, unit: Second}
   #     - {missingHeader: authorization, requests: 1, unit: Second}    # absent or empty: one shared bucket
   #   afterAuth:
-  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500, unit: Second}  # shared bucket
+  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500, unit: Second}
   #     - {header: x-hf-partition, perValue: true, requests: 50, unit: Second}  # a bucket per partition
 
 monitoring:
@@ -130,7 +133,7 @@ authorino:
   wristbandHookImage: bitnami/kubectl:1.33.4-debian-12-r0@sha256:ed0b31a0508da84ee655c5c6e01bd3897fc56ad6cf69debb27fa1893a06d2246
   # The header the wristband leaves in. The default writes "Bearer <wristband>"
   # over the caller's credential; any other name carries the raw token, deletes the
-  # caller's `authorization` after it, and is stripped from client requests.
+  # caller's `authorization` after it. List it in headers.strip.
   wristbandHeader: authorization
   # Name of the AuthConfig this chart renders. The API's Helmfile values build
   # their wristband issuer URL from the default, so a release that changes it
@@ -169,8 +172,9 @@ authorino:
     # rule; the body (patternMatching, cel, ...) passes through unchanged.
     extraAuthorization: []
     # - name: require-partition-path
-    #   cel:
-    #     expression: request.path.matches('^/api/[^/]+/partitions/[^/]+(/.*)?$')
+    #   patternMatching:
+    #     patterns:
+    #       - predicate: request.path.matches('^/api/[^/]+/partitions/[^/]+(/.*)?$')
 
     # The signing Secret holds a PKCS#1 RSA key.pem, required by the pinned
     # Authorino version. The first listed key signs; make rotate-wristband-key
@@ -198,5 +202,6 @@ authorino:
     # header; the body (value, plain, when) passes through unchanged.
     responseHeaders: []
     # - name: x-hf-caller-class
-    #   value: fleet-scoped
+    #   plain:
+    #     value: fleet-scoped
 

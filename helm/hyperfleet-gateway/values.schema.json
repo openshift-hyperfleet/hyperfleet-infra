@@ -140,7 +140,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "stripOverride": {
+        "strip": {
           "type": "array",
           "uniqueItems": true,
           "items": {
@@ -192,33 +192,28 @@
               "minItems": 1,
               "uniqueItems": true,
               "items": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["requests", "unit"],
-                "properties": {
-                  "requests": { "type": "integer", "minimum": 1 },
-                  "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] },
-                  "sourceIP": { "const": true },
-                  "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-                  "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-                  "value": { "type": "string", "minLength": 1 },
-                  "perValue": { "const": true }
-                },
-                "allOf": [
-                  { "oneOf": [
-                    { "required": ["sourceIP"] },
-                    { "required": ["header"] },
-                    { "required": ["missingHeader"] }
-                  ]},
-                  { "oneOf": [
-                    { "required": ["value"] },
-                    { "required": ["perValue"] },
-                    { "not": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] } }
-                  ]},
-                  { "if": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] },
-                    "then": { "required": ["header"] } },
-                  { "if": { "required": ["header"] },
-                    "then": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] } }
+                "description": "Before authorization the client controls every header, so only keys the proxy can derive without trusting the request are allowed: the source IP, or one shared bucket for requests without the named header.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["sourceIP", "requests", "unit"],
+                    "properties": {
+                      "sourceIP": { "const": true },
+                      "requests": { "type": "integer", "minimum": 1 },
+                      "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["missingHeader", "requests", "unit"],
+                    "properties": {
+                      "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                      "requests": { "type": "integer", "minimum": 1 },
+                      "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] }
+                    }
+                  }
                 ]
               }
             },

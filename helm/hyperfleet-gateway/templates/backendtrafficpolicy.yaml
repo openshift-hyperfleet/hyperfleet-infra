@@ -53,9 +53,6 @@ spec:
               value: "1"
   {{- end }}
   {{- if $rateLimit.afterAuth }}
-  # The after-auth layer: this policy's local rate limit runs after ext_authz,
-  # so it can key on the headers Authorino sets (which the chart strips from
-  # client requests). shared: both route rules draw from the same bucket.
   rateLimit:
     type: Local
     local:
@@ -73,7 +70,6 @@ spec:
           limit:
             requests: {{ .requests }}
             unit: {{ .unit }}
-          shared: true
         {{- end }}
   {{- end }}
 {{- end }}

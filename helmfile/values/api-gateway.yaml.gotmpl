@@ -13,6 +13,17 @@
 {{- $cfg := index $models $model }}
 {{- if not $cfg }}{{ fail (printf "TENANT_MODEL %q is not one of onprem|oracle" $model) }}{{ end }}
 
+envoyProxy:
+  service:
+    # The public hostname is the API's alone. A second gateway Service carrying
+    # it would make ExternalDNS publish both Services' targets under one name.
+    {{- if env "EXTERNAL_DNS_HOSTNAME" }}
+    annotations:
+      external-dns.kubernetes.io/hostname: {{ env "EXTERNAL_DNS_HOSTNAME" | quote }}
+    {{- else }}
+    annotations: {}
+    {{- end }}
+
 upstream:
   host: hyperfleet-api
   port: 8000
@@ -22,6 +33,16 @@ upstream:
     app.kubernetes.io/name: hyperfleet-api
     app.kubernetes.io/instance: hyperfleet-api
     app.kubernetes.io/component: api
+
+# What only Authorino may set: the identity and tenant headers of both models.
+headers:
+  strip:
+    - x-hyperfleet-system
+    - x-hyperfleet-identity
+    - x-tenant-org
+    - x-tenant-project
+    - x-tenant-tenancy-ocid
+    - x-tenant-compartment
 
 authorino:
   authConfigLabels:

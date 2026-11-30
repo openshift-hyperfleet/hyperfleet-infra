@@ -12,10 +12,6 @@ envoyProxy:
   logLevel: {{ env "ENVOY_LOG_LEVEL" | default "info" }}
   service:
     type: {{ .Values.gatewayServiceType }}
-    {{- if env "EXTERNAL_DNS_HOSTNAME" }}
-    annotations:
-      external-dns.kubernetes.io/hostname: {{ env "EXTERNAL_DNS_HOSTNAME" | quote }}
-    {{- end }}
 
 authorino:
   logLevel: {{ env "AUTHORINO_LOG_LEVEL" | default "info" }}

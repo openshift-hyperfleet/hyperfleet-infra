@@ -339,7 +339,7 @@ Deployment and Service.
 | `Gateway` | The entry point; its listeners come from `gateway.listeners` (plaintext `:8000` for now) |
 | `HTTPRoute` | Routes `/` to the API; the retried methods get their own rule |
 | `BackendTLSPolicy` | Verifies the API's and Authorino's internal-CA certificates |
-| `ClientTrafficPolicy` | Strips client-supplied identity and tenant headers (`headers.stripOverride` adds to a fixed list) before authorization |
+| `ClientTrafficPolicy` | Strips the client-supplied headers listed in `headers.strip` (none by default) before authorization |
 | `BackendTrafficPolicy` | Request timeout and retries |
 | `NetworkPolicy` | Admits this gateway's Envoy pods to the pods behind the upstream (`upstream.podSelector`) on `upstream.port`; the API's other policies stay in `helm/network-policies` |
 | `SecurityPolicy` | Authorino ext_authz on the whole serving listener |
@@ -391,10 +391,10 @@ ext_authz port) is written into the templates. `values.yaml` has these blocks:
 | `upstream` | The backend this gateway fronts, declared in full by every release (`host`, `port`, `podSelector`): all three are required with no default, so the chart assumes nothing about its upstream. `podSelector` is what the NetworkPolicy selects. `tls` (default `true`) turns off Envoy's TLS to the upstream for a backend that does not serve TLS: no upstream Certificate or BackendTLSPolicy renders. Optionally, the Secret with the upstream's serving certificate |
 | `envoyProxy` | Replicas, resources, log level, and the Service type and annotations |
 | `monitoring.podMonitor.enabled` | Renders a PodMonitor that scrapes the proxy pods; Helmfile sets it when `OBSERVABILITY_ENABLED=true` |
-| `headers.stripOverride`, `traffic.retry` | Extra headers removed before authorization (the identity and tenant headers are always removed), and the triggers that are retried (only `GET`, `HEAD`, `PUT` and `DELETE` are, fixed in the route) |
-| `traffic.rateLimit` | Layered local rate limiting, `null` by default. `beforeAuth` (per source IP, per header value, or one shared bucket for a missing header) is an `EnvoyPatchPolicy`: a second local rate limit filter patched in before `ext_authz`, so its buckets also count the requests Authorino denies. `afterAuth` (per header value, `Exact` or `Distinct`) is the `BackendTrafficPolicy`'s own local limit and runs after authorization; the headers it keys on are stripped from client requests. Every 429 carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy replica |
+| `headers.strip`, `traffic.retry` | Headers removed before authorization (none by default: a release lists the headers its Authorino sets), and the triggers that are retried (only `GET`, `HEAD`, `PUT` and `DELETE` are, fixed in the route) |
+| `traffic.rateLimit` | Layered local rate limiting, `null` by default. `beforeAuth` (per source IP, or one shared bucket for a missing header; client-chosen headers cannot key it, since the client sets them before authorization) is an `EnvoyPatchPolicy`: a second local rate limit filter patched in before `ext_authz`, so its buckets also count the requests Authorino denies. `afterAuth` (per header value, `Exact` or `Distinct`) is the `BackendTrafficPolicy`'s own local limit and runs after authorization; the headers it keys on are not stripped automatically, so list the Authorino-set ones in `headers.strip`. Every 429 carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy replica |
 | `authorino` | Everything Authorino: the instance (`name`, `image`, `logLevel`, `hosts`, `authConfigLabelSelectors`, `mockIssuerCASecretName`), `wristbandHookImage` (the image of the signing-key hook Jobs, read in every state), `wristbandHeader` (the header the wristband leaves in: the default `authorization` writes `Bearer <wristband>` over the caller's credential; any other name, such as `x-wristband`, carries the raw token and the caller's `authorization` header is deleted after authorization; see below) and its `policy` |
-| `authorino.policy` | The AuthConfig this chart renders: identity providers, machine identity, tenant model and the wristband. The chart assumes nothing about the callers or the upstream: `identityProviders`, `machineIdentity.audience` (the TokenReview audience) and `wristband.audience` (what the upstream validates the wristband against) are required with no defaults, and `machineIdentity.allowedServiceAccounts` (exact names, empty denies every machine caller) must list the machine callers. `policy.wristband.tokenDuration` defaults to 300; `signingKeySecretName` is the key created on a fresh install; `signingKeys` is set only by `make rotate-wristband-key`. Set `policy: null` for a gateway whose AuthConfigs come from elsewhere: no AuthConfig and no signing-key hooks are rendered |
+| `authorino.policy` | The AuthConfig this chart renders: identity providers (optional: a machine-only policy is valid), machine identity, the wristband and, as pass-through lists, `extraAuthorization`, `wristband.claims` and `responseHeaders` (the tenant model lives in `helmfile/values/api-gateway.yaml.gotmpl`). The chart assumes nothing about the callers or the upstream: `machineIdentity.audience` (the TokenReview audience) and `wristband.audience` (what the upstream validates the wristband against) are required with no defaults, and `machineIdentity.allowedServiceAccounts` (exact names, empty denies every machine caller) must list the machine callers. `policy.wristband.tokenDuration` defaults to 300; `signingKeySecretName` is the key created on a fresh install; `signingKeys` is set only by `make rotate-wristband-key`. Set `policy: null` for a gateway whose AuthConfigs come from elsewhere: no AuthConfig and no signing-key hooks are rendered |
 
 The certificate Secrets are not values: they are named `<upstream.host>-server-cert`,
 `<authorino.name>-server-cert` and `<authorino.name>-oidc-server-cert`.
@@ -405,10 +405,11 @@ With `authorino.wristbandHeader: x-wristband` the raw token leaves in that heade
 and the caller's `Authorization` header is deleted, so the upstream receives the wristband in
 one header and nothing else. The token comes from Authorino's ext_authz metadata or, for a
 custom name, from the header Authorino set itself; a request with neither is denied (403).
-A custom name is removed from client requests before authorization, so only Authorino can
-have set it. It works for a release whose AuthConfigs come from elsewhere (`policy: null`),
-which is how the Desire Store's gateway is configured. `authorization` is rejected in
-`headers.stripOverride`, because removing it before authorization would deny every request.
+List a custom name in `headers.strip` so it is removed from client requests before authorization and only Authorino can
+have set it. It works for a release whose AuthConfigs come from elsewhere (`policy: null`).
+The Desire Store gateway is not one of those: it renders its own fleet AuthConfig, and only its
+per-partition AuthConfigs come from outside the chart (`desire-store-cluster.sh`). `authorization` is rejected in
+`headers.strip`, because removing it before authorization would deny every request.
 
 A second gateway is a second release of the same chart with its own
 `fullnameOverride`, `upstream` (all of `host`, `port` and `podSelector`, and
@@ -424,13 +425,18 @@ Desire Store serves TLS). It renders the fleet-scoped AuthConfig
 (`desire-store-policy`): the Adapter and the sweeper authenticate with Hub
 service-account tokens minted for the dedicated `hyperfleet-desire-store`
 TokenReview audience — a token for the general API's `hyperfleet-api` audience is
-not a Desire Store credential (`MACHINE_TOKEN_AUDIENCE=hyperfleet-desire-store
-make mint-machine-token`). The wristband it issues carries the caller class,
+not a Desire Store credential. Mint one with the ServiceAccount the policy
+allow-lists, the adapter marked `desireStoreClient` (`adapter2-hyperfleet-adapter`
+in kind and gcp, where `make mint-machine-token` defaults to `adapter1`; the e2e
+environments already default to the right one):
+`MACHINE_SERVICE_ACCOUNT=adapter2-hyperfleet-adapter
+MACHINE_TOKEN_AUDIENCE=hyperfleet-desire-store make mint-machine-token`. The wristband it issues carries the caller class,
 identity and partition (read from the request path) and leaves in `x-wristband`,
 matching the Desire Store API's issuer and audience. Per-partition bindings —
 one AuthConfig per registered management cluster, on that partition's hostname —
-come with the Desire Store operator (HYPERFLEET-1831); until then, requests on a
-partition hostname are denied (Authorino matches no AuthConfig for it).
+come with the Desire Store operator (HYPERFLEET-1831), and `make
+register-desire-store-cluster` stands in for it (below). A partition hostname
+without a registered binding is denied (Authorino matches no AuthConfig for it).
 
 **Rate limiting.** `traffic.rateLimit` layers two local limits (the Desire Store
 design: limit invalid traffic before authorization, caller-class and partition
@@ -442,8 +448,8 @@ install-envoy-gateway` enables the `EnvoyPatchPolicy` API on the controller, and
 every Envoy Gateway version bump must re-verify the patch (the controller
 reports `Programmed: False` when the layout changed). The after-auth layer is
 the `BackendTrafficPolicy`'s own local limit; the Desire Store gateway's rules
-key on `x-hf-caller-class` and `x-hf-partition`, which its AuthConfigs (once
-HYPERFLEET-1831 lands) set — until then those rules match nothing. Every 429
+key on `x-hf-caller-class` and `x-hf-partition`, which its AuthConfigs set (the
+fleet policy sets `fleet-scoped`, a registered binding `remote-applier`). Every 429
 carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy
 replica, not fleet-wide quotas.
 
@@ -456,10 +462,10 @@ entry names the per-gateway values file (the API gateway's is
 
 **Which AuthConfigs an Authorino loads.** Each Authorino loads only the AuthConfigs whose
 labels match its `authorino.authConfigLabelSelectors`, so two instances in one namespace stay
-disjoint. The AuthConfig this chart renders carries `hyperfleet.io/gateway: general`, and the
-default selector is `hyperfleet.io/gateway=general`. A release whose AuthConfigs come from
-elsewhere, such as the Desire Store's (labelled `hyperfleet.io/desire-store`), sets its own
-selector. The selector may use only `key`, `!key`, `key=value` and `key!=value` terms separated
+disjoint. The label on the rendered AuthConfig is the release's `authorino.authConfigLabels`
+(no default) and must match its own selector: the API gateway's carries
+`hyperfleet.io/gateway: general`, matching the default selector `hyperfleet.io/gateway=general`,
+and the Desire Store's (fleet and per-partition AuthConfigs) carries `hyperfleet.io/desire-store`. The selector may use only `key`, `!key`, `key=value` and `key!=value` terms separated
 by commas, and it cannot be empty: Authorino treats a selector it cannot parse as matching
 everything, so the schema rejects anything else.
 

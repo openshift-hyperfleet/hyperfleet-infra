@@ -6,8 +6,9 @@ gateways:
   - name: hyperfleet-gateway
     values:
       - ./values/api-gateway.yaml.gotmpl
-  # The Desire Store gateway: denied-everything until the operator's AuthConfigs
-  # (HYPERFLEET-1831) land, because its Authorino fails closed without one.
+  # The Desire Store gateway: it renders only the fleet-scoped AuthConfig, so
+  # per-partition hostnames are denied (its Authorino fails closed) until a
+  # binding registers one (the operator, HYPERFLEET-1831).
   - name: desire-store-gateway
     values:
       - ./values/desire-store-gateway.yaml.gotmpl

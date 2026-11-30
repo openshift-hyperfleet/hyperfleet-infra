@@ -1,7 +1,8 @@
 # The Desire Store gateway's values (release desire-store-gateway). It fronts the
-# Desire Store API; its AuthConfigs come from the Desire Store operator
-# (HYPERFLEET-1831), so this release renders none: until they land, Authorino
-# fails closed and every request on this gateway is denied.
+# Desire Store API. This release renders only the fleet-scoped AuthConfig;
+# per-partition AuthConfigs come from the Desire Store operator
+# (HYPERFLEET-1831, scripts/desire-store-cluster.sh until then). Authorino
+# fails closed, so a hostname without a registered AuthConfig is denied.
 fullnameOverride: desire-store-gateway
 
 gateway:
@@ -50,15 +51,18 @@ authorino:
       {{- range .Values.desireStoreServiceAccounts | default list }}{{ $accounts = append $accounts . }}{{ end }}
       allowedServiceAccounts: {{ $accounts | toJson }}
 
+    {{- /* The regex is a plain string, never a printf format: its [^.%/] would be
+         read as a format verb. Keep it identical to the pattern in
+         scripts/desire-store-cluster.sh. */}}
+    {{- $partitionPath := "^/api/hyperfleet/desire-store/v1/partitions/[a-z0-9]([-a-z0-9]*[a-z0-9])?(/[^.%/][^/]*)*/?$" }}
     # Every Desire Store route carries its partition in the path; reject any
     # other shape so a route change fails closed instead of injecting a wrong
-    # partition (the Authorino spike proved bare positional extraction accepts
-    # arbitrary prefixes).
+    # partition (bare positional extraction accepts arbitrary prefixes).
     extraAuthorization:
       - name: require-partition-path
         patternMatching:
           patterns:
-            - predicate: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$')" | quote }}
+            - predicate: {{ printf "request.path.matches('%s')" $partitionPath | quote }}
 
     wristband:
       # Must match the Desire Store API's audience.
@@ -74,51 +78,53 @@ authorino:
         - name: hf_caller_class
           value: fleet-scoped
         - name: hf_partition
-          expression: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$') ? request.path.split('/')[6] : ''" | quote }}
+          expression: {{ printf "request.path.matches('%s') ? request.path.split('/')[6] : ''" $partitionPath | quote }}
 
     responseHeaders:
-      # What the after-auth rate limit keys on; also stripped from clients.
+      # What the after-auth rate limit keys on; stripped from clients through
+      # headers.strip below.
       - name: x-hf-caller-class
         plain:
           value: fleet-scoped
       - name: x-hf-partition
         plain:
-          expression: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$') ? request.path.split('/')[6] : ''" | quote }}
+          expression: {{ printf "request.path.matches('%s') ? request.path.split('/')[6] : ''" $partitionPath | quote }}
 
+
+headers:
+  # What only Authorino may set: the wristband and the after-auth rate-limit keys.
+  strip:
+    - x-wristband
+    - x-hf-caller-class
+    - x-hf-partition
 
 traffic:
   rateLimit:
     # The before-auth layer (an EnvoyPatchPolicy, before ext_authz): its buckets
     # also count the requests Authorino denies, so junk traffic cannot exhaust
-    # the authentication path. Buckets are per Envoy replica.
+    # the authentication path. Only the source IP and the missing credential
+    # can key here; client headers are not a bucket key before authorization.
+    # Buckets are per Envoy replica.
     beforeAuth:
       - sourceIP: true
         requests: 20
-        unit: Second
-      - header: host
-        perValue: true
-        requests: 50
-        unit: Second
-      - header: authorization
-        perValue: true
-        requests: 10
         unit: Second
       - missingHeader: authorization
         requests: 1
         unit: Second
     # The after-auth layer (the BackendTrafficPolicy's own local limit): per
     # caller class and per partition, from the headers the Desire Store
-    # AuthConfigs set. Inert until those AuthConfigs land (HYPERFLEET-1831),
-    # then active without further change. The numbers are provisional pending
-    # the design's load validation.
+    # AuthConfigs set: the fleet policy sets fleet-scoped, per-partition
+    # bindings set remote-applier. The numbers are provisional pending the
+    # design's load validation.
     afterAuth:
       - header: x-hf-caller-class
         value: remote-applier
-        requests: 500
+        requests: 2000
         unit: Second
       - header: x-hf-caller-class
         value: fleet-scoped
-        requests: 2000
+        requests: 500
         unit: Second
       - header: x-hf-partition
         perValue: true

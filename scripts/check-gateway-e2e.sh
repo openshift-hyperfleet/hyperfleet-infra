@@ -47,6 +47,9 @@ mint_log=""
 # The background wristband key rotation and its output file.
 rotation_pid=""
 rotation_output=""
+# The Desire Store partition this run registers (set only by run_desire_store,
+# before it registers anything, so cleanup also covers a failed registration).
+ds_partition=""
 # The check running now, with a fix to print if it fails.
 current_check=""
 current_hint=""
@@ -331,8 +334,13 @@ cleanup_resources() {
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
     kubectl delete authconfig --namespace "$NAMESPACE" -l hyperfleet.io/gateway-e2e-run="${run_id}" \
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
-    NAMESPACE="$NAMESPACE" HELMFILE_ENV="${HELMFILE_ENV}" "$SCRIPT_DIR/desire-store-cluster.sh" \
-        unregister --all >/dev/null 2>&1 || rc=1
+    # Only this run's partition. --all would also revoke partitions that
+    # developers registered by hand in the same namespace.
+    if [[ -n "$ds_partition" ]]; then
+        NAMESPACE="$NAMESPACE" HELMFILE_ENV="${HELMFILE_ENV}" "$SCRIPT_DIR/desire-store-cluster.sh" \
+            unregister "$ds_partition" >/dev/null 2>&1 \
+            || { error "failed to unregister partition $ds_partition"; rc=1; }
+    fi
     rm -f "$mint_log"
     [[ -z "$rotation_output" ]] || rm -f "$rotation_output"
     return "$rc"
@@ -592,7 +600,8 @@ expect_ds_denied() {
     if (( $# > 5 )); then shift 5; else shift $#; fi
     [[ -z "$extra_host" ]] || headers=("Host: ${extra_host}")
     headers+=("$@")
-    REQUEST_GATEWAY_NAME="$DS_GATEWAY_NAME" REQUEST_PATH_BASE="$ds_path/partitions/${path_partition}" \
+    REQUEST_GATEWAY="$DS_GATEWAY_NAME" REQUEST_GATEWAY_NAME="$DS_GATEWAY_NAME" \
+        REQUEST_PATH_BASE="$ds_path/partitions/${path_partition}" \
         expect_denied_at_gateway "$name" "$scheme" "$token" '401|403|404' ${headers[@]+"${headers[@]}"}
 }
 
@@ -606,27 +615,18 @@ mint_sa_token() {
 # One service account from the fleet AuthConfig's allow-list, the desire-store
 # adapters this environment deploys. The CR is the source of truth.
 fleet_allow_listed_sa() {
-    kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" \
-        -o jsonpath='{.spec.authorization.restrict-system-subjects.patternMatching.patterns[0].value}' \
-        | grep -oE 'system:serviceaccount:[^:]+:[^:)]+' | head -n 1
-}
-
-# In-pod request burst against the Desire Store gateway; prints the status
-# codes one per line. Sequential kubectl execs are too slow to trip buckets,
-# so the loop runs inside one pod.
-ds_burst() {
-    local count="$1"
-    local host="$2"
-    local authorization="$3"
-    kubectl exec --namespace "$NAMESPACE" deploy/"$DS_API_SERVICE" -- sh -c "
-for i in \$(seq 1 $count); do
-    curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: $host' -H 'Authorization: $authorization' \
-        http://${DS_GATEWAY_NAME}:8000${ds_path}/partitions/gateway-e2e-burst-${run_id}/desires --max-time 5
-done" 2>/dev/null
+    local pattern
+    pattern=$(kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" \
+        -o jsonpath='{.spec.authorization.restrict-system-subjects.patternMatching.patterns[0].value}') \
+        || return 1
+    # The value is ^system:serviceaccount:<ns>:(sa-a|sa-b|...)$: strip the
+    # anchors and the group parens and take the first alternative.
+    [[ -n "$pattern" ]] || return 1
+    printf '%s' "$pattern" | tr -d '^$()' | cut -d'|' -f1
 }
 
 run_desire_store() {
-    local ds_sa ds_sa_name ds_token api_token sentinel_sa sentinel_token partition other_sa response codes
+    local ds_sa ds_sa_name ds_token api_token sentinel_sa sentinel_token partition other_sa response
     kubectl wait --for=condition=Programmed "gateway/${DS_GATEWAY_NAME}" --namespace "$NAMESPACE" \
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
@@ -644,6 +644,7 @@ run_desire_store() {
         -l app.kubernetes.io/name=hyperfleet-sentinel -o name | head -n 1 | cut -d/ -f2)
     [[ -n "$sentinel_sa" ]] || fail "no Sentinel service account found in $NAMESPACE"
     partition="e2e-${run_id}"
+    ds_partition="$partition"
 
     check "the same credential authenticates on one gateway and is denied on the other, both ways" \
         "the two Authorinos must stay disjoint: audience and shard label separate them"
@@ -664,7 +665,12 @@ run_desire_store() {
         -l app.kubernetes.io/name=hyperfleet-adapter -o name | grep -v "${ds_sa_name}" | head -n 1 | cut -d/ -f2)
     [[ -n "$other_sa" ]] || fail "no other adapter service account found in $NAMESPACE"
     expect_ds_denied fleet-unlisted-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")"
-    expect_ds_denied fleet-malformed-path ServiceAccount "$ds_token"
+    # The malformed-path case needs a path outside /partitions/, which the
+    # DS helpers never build (they put the unique segment in the partition
+    # position so the fleet policy's shape rule accepts it).
+    REQUEST_GATEWAY="$DS_GATEWAY_NAME" REQUEST_GATEWAY_NAME="$DS_GATEWAY_NAME" \
+        REQUEST_PATH_BASE="$ds_path" \
+        expect_denied_at_gateway fleet-malformed-path ServiceAccount "$ds_token" '401|403|404'
     pass
 
     # The full forged-header check (the API echoing what it received) waits for
@@ -672,8 +678,9 @@ run_desire_store() {
     # the caller-class and partition headers forged alongside it, authenticates
     # nothing — it is stripped before authorization, not honored.
     check "a forged wristband is not a credential"
-    expect_ds_denied forged-wristband none "" "${partition}.desire-store" "x-wristband: forged" \
-        "x-hf-partition: forged" "x-hf-caller-class: forged"
+    # No partition Host: the fleet policy itself must deny the forged wristband.
+    expect_ds_denied forged-wristband none "" "" "gateway-e2e-forged-${run_id}" \
+        "x-wristband: forged" "x-hf-partition: forged" "x-hf-caller-class: forged"
     pass
 
     check "registering a cluster binds its service account to its partition hostname"
@@ -688,47 +695,69 @@ run_desire_store() {
     expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '401|403|404' "Host: ${partition}.desire-store"
     pass
 
-    check "rate-limited requests carry Retry-After and the rate-limit problem type"
-    codes=$(ds_burst 30 "${partition}.desire-store" "ServiceAccount ${ds_token}")
-    [[ "$(grep -c 429 <<<"$codes")" -gt 0 ]] || fail "a 30-request burst produced no 429 (codes: $(tr '\n' ' ' <<<"$codes"))"
-    response=$(REQUEST_GATEWAY="$DS_GATEWAY_NAME" api_request GET \
-        "${ds_path}/partitions/${partition}/gateway-e2e-ratelimit-${run_id}/desires" ServiceAccount "$ds_token" \
-        "" "Host: ${partition}.desire-store")
-    require_status "$response" 429 "rate-limited request"
-    [[ "$(response_body "$response")" == *HYPERFLEET-LMT-001* ]] \
-        || fail "the 429 body is not the rate-limit problem type: $(response_body "$response" | head -c 80)"
+    check "traffic the gateway denies is rate limited before authorization, and the 429 carries Retry-After and the problem type"
+    # Every request goes to a hostname with no binding, so Authorino denies it
+    # and the after-auth limit never sees it: a 429 can only come from the
+    # before-auth filter, which counts denied traffic. 60 requests run in
+    # parallel from one pod (one curl, [1-60] expands to 60 transfers), so they
+    # arrive within milliseconds, far above the per-IP bucket whatever the speed
+    # of the pod. Each transfer keeps its body and all headers land in one file,
+    # so every 429 is checked, not one sample: each must carry a Retry-After
+    # header and the rate-limit problem body.
+    ds_ratelimit_output=$(kubectl exec --namespace "$NAMESPACE" deploy/"$DS_API_SERVICE" -- sh -c '
+host="$1"
+authorization="$2"
+url="$3"
+dir=$(mktemp -d)
+codes=$(curl -Z --parallel-max 30 -s -o "$dir/body_#1" -D "$dir/headers" -w "%{http_code}\n" --max-time 10 \
+    -H "Host: $host" -H "Authorization: $authorization" "${url}?n=[1-60]")
+limited=$(printf "%s\n" "$codes" | grep -c "^429$")
+retry_after=$(tr -d "\r" < "$dir/headers" | grep -ci "^retry-after: ")
+problem_bodies=$(grep -l "HYPERFLEET-LMT-001" "$dir"/body_* 2>/dev/null | wc -l)
+rm -rf "$dir"
+printf "LIMITED:%s RETRY_AFTER:%s PROBLEM_BODIES:%s\n" "$limited" "$retry_after" "$problem_bodies"
+' -- "unregistered-${run_id}.desire-store" "ServiceAccount ${ds_token}" \
+        "http://${DS_GATEWAY_NAME}:8000${ds_path}/partitions/gateway-e2e-burst-${run_id}/desires" 2>&1) \
+        || fail "the rate-limit burst pod failed: $ds_ratelimit_output"
+    [[ "$ds_ratelimit_output" =~ LIMITED:([0-9]+)\ RETRY_AFTER:([0-9]+)\ PROBLEM_BODIES:([0-9]+) ]] \
+        || fail "the rate-limit burst printed no result: $ds_ratelimit_output"
+    local limited="${BASH_REMATCH[1]}" retry_after="${BASH_REMATCH[2]}" problem_bodies="${BASH_REMATCH[3]}"
+    (( limited > 0 )) || fail "a 60-request parallel burst produced no 429 ($ds_ratelimit_output)"
+    (( retry_after == limited )) || fail "$limited requests were rate limited but $retry_after carry a Retry-After header"
+    (( problem_bodies == limited )) || fail "$limited requests were rate limited but $problem_bodies carry the rate-limit problem body (HYPERFLEET-LMT-001)"
     pass
 
-    check "traffic the gateway denies is still rate limited before authorization"
-    codes=$(ds_burst 10 "unregistered-${run_id}.desire-store" "ServiceAccount ${ds_token}")
-    [[ "$(grep -c 429 <<<"$codes")" -gt 0 ]] \
-        || fail "a burst against an unregistered hostname produced no 429 (codes: $(tr '\n' ' ' <<<"$codes"))"
-    pass
-
-    check "unregistering a cluster revokes it within the accepted window"
+    # The accepted revocation window is 60s from the delete. Probes are sent
+    # only inside it, and only a gateway denial ends the wait: a 429 is the rate
+    # limiter and a 5xx an outage, neither shows the partition is revoked.
+    check "unregistering a cluster revokes it within the 60s window" \
+        "the AuthConfig delete did not stop Authorino authorizing the partition within the 60s revocation window"
     NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
         unregister "$partition" >/dev/null || fail "unregistering partition $partition failed"
-    local revoked=false
-    deadline=$((SECONDS + 90))
-    while (( SECONDS < deadline )); do
+    local revoked=false revoke_window_end=$((SECONDS + 60)) probe_status probe_body
+    while (( SECONDS < revoke_window_end )); do
         response=$(REQUEST_GATEWAY="$DS_GATEWAY_NAME" api_request GET \
             "${ds_path}/partitions/${partition}/gateway-e2e-revoked-${run_id}/desires" ServiceAccount "$ds_token" \
             "" "Host: ${partition}.desire-store")
-        if [[ "$(response_status "$response")" != 404 || "$(response_body "$response")" != *"404 page not found"* ]]; then
+        probe_status=$(response_status "$response")
+        probe_body=$(response_body "$response")
+        # Still forwarded: the data plane answers 404 "404 page not found".
+        if [[ "$probe_status" =~ ^(401|403)$ || ( "$probe_status" == 404 && "$probe_body" != *"404 page not found"* ) ]]; then
             revoked=true
             break
         fi
         sleep "$GATEWAY_E2E_POLL_INTERVAL"
     done
-    [[ "$revoked" == true ]] || fail "partition $partition was still forwarded 90s after unregistering"
+    [[ "$revoked" == true ]] || fail "partition $partition was not denied within the 60s revocation window after unregistering (last response: HTTP $probe_status)"
+    # The denial must be ext_authz's (UAEX in the access log).
     expect_ds_denied revoked ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
     pass
 
     check "partition cleanup never touches the fleet AuthConfig"
     NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
-        unregister --all >/dev/null || fail "unregister --all failed"
+        unregister "$partition" >/dev/null || fail "unregistering partition $partition again failed"
     kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" >/dev/null 2>&1 \
-        || fail "unregister --all deleted the fleet AuthConfig"
+        || fail "unregistering partition $partition deleted the fleet AuthConfig"
     pass
 
     check "the Desire Store API is reachable only through its gateway" \
@@ -803,15 +832,63 @@ assert_rotated() {
         || fail "signing key Secrets other than $after remain"
 }
 
+# The API gateway's rotation must leave the Desire Store gateway's signing key
+# alone: its fleet AuthConfig key list and issuer, the key Secret (identity,
+# version, label, content), the keys its Authorino publishes and the Secrets
+# its release labels. The Desire Store gateway is deployed in every
+# environment, so a missing AuthConfig or any failed read is a failure, never a
+# skip. Each read is checked: inside $(...) errexit is off, so a failed read
+# would otherwise be hidden by the next command. Capture a snapshot only with
+# `snap=$(ds_key_state) || fail ...`, never inside another command's arguments,
+# where the substitution's status is lost.
+ds_key_state() {
+    kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" -o json \
+        | jq -cS '.spec.response.success.dynamicMetadata.wristband.wristband | {signingKeyRefs, issuer, tokenDuration}' || return 1
+    kubectl get secret desire-store-wristband-signing-key --namespace "$NAMESPACE" \
+        -o jsonpath='{.metadata.uid} {.metadata.resourceVersion} {.metadata.labels.hyperfleet\.io/wristband-signing-key}{"\n"}' || return 1
+    kubectl get secret desire-store-wristband-signing-key --namespace "$NAMESPACE" -o json \
+        | jq -cS .data | sha256sum || return 1
+    kubectl get secret --namespace "$NAMESPACE" -l "hyperfleet.io/wristband-signing-key=${DS_GATEWAY_NAME}" -o name \
+        | sort || return 1
+    kubectl get --raw "/api/v1/namespaces/${NAMESPACE}/services/https:authorino-ds-authorino-oidc:8083/proxy/${NAMESPACE}/desire-store-policy/wristband/.well-known/openid-connect/certs" \
+        | jq -r '[.keys[].kid] | sort | join(" ")' || return 1
+}
+
+# The Desire Store gateway's Helm revision and pods: unchanged across a rotation
+# of the API key, which syncs only the API gateway's release.
+ds_release_state() {
+    helm list --namespace "$NAMESPACE" -f "^${DS_GATEWAY_NAME}\$" -o json \
+        | jq -er '.[0] // empty | "\(.revision) \(.updated)"' || return 1
+    kubectl get pods --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
+        -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort || return 1
+    kubectl get pods --namespace "$NAMESPACE" -l authorino-resource=authorino-ds \
+        -o jsonpath='{range .items[*]}{.metadata.uid}{"\n"}{end}' | sort || return 1
+}
+
+# $1 is the snapshot taken before, $2 the function that takes it again, $3 what
+# it describes.
+assert_ds_unchanged() {
+    local after
+    after=$("$2") || fail "could not read $3"
+    [[ "$1" == "$after" ]] || fail "$3 changed:
+--- before
+$1
+--- after
+$after"
+}
+
 # A rotation without REVOKE must not fail a single request, so the requests
 # run one after another for as long as the rotation runs, including its wait
 # for old wristbands to expire.
 run_rotation() {
     local before after output response status requests=0 failures=0 rotation_rc=0
+    local ds_keys_before ds_release_before
     set_owner "hf-gateway-e2e-rotation-${run_id}@example.com" "$tenant_a" ""
+    ds_keys_before=$(ds_key_state) || fail "could not read the Desire Store signing key state; is the Desire Store gateway deployed?"
 
-    check "wristband signing key rotates without a failed request"
+    check "wristband signing key rotates without a failed request, and the Desire Store key is untouched"
     before=$(signing_keys)
+    ds_release_before=$(ds_release_state) || fail "could not read the Desire Store gateway release state"
     rotation_output=$(mktemp)
     make -C "$REPO_ROOT" --no-print-directory rotate-wristband-key REVOKE=false >"$rotation_output" 2>&1 &
     rotation_pid=$!
@@ -829,6 +906,8 @@ run_rotation() {
     (( failures == 0 )) || fail "$failures of $requests requests failed during the rotation"
     after=$(signing_keys)
     assert_rotated "$before" "$after"
+    assert_ds_unchanged "$ds_keys_before" ds_key_state "the Desire Store signing key state"
+    assert_ds_unchanged "$ds_release_before" ds_release_state "the Desire Store gateway release or pods"
     pass
 
     # sync always upgrades, so the chart re-renders the keys from the live
@@ -837,15 +916,19 @@ run_rotation() {
     output=$(helmfile -f "$REPO_ROOT/helmfile/helmfile.yaml.gotmpl" -e "$HELMFILE_ENV" \
         -l component=gateway sync 2>&1) || { printf '%s\n' "$output" >&2; fail "gateway sync failed"; }
     [[ "$(signing_keys)" == "$after" ]] || fail "gateway redeploy changed the signing keys to '$(signing_keys)', expected $after"
+    assert_ds_unchanged "$ds_keys_before" ds_key_state "the Desire Store signing key state after the redeploy"
     pass
 
-    check "revoked unlabeled wristband signing key is replaced at once and requests succeed"
+    check "revoked unlabeled wristband signing key is replaced at once and requests succeed, the Desire Store key untouched"
     before="$after"
+    ds_release_before=$(ds_release_state) || fail "could not read the Desire Store gateway release state"
     # A key from a deployment before keys were labeled has no label.
     kubectl label secret "$before" --namespace "$NAMESPACE" hyperfleet.io/wristband-signing-key- >/dev/null
     output=$(make -C "$REPO_ROOT" --no-print-directory rotate-wristband-key REVOKE=true 2>&1) \
         || { printf '%s\n' "$output" >&2; fail "make rotate-wristband-key REVOKE=true failed"; }
     assert_rotated "$before" "$(signing_keys)"
+    assert_ds_unchanged "$ds_keys_before" ds_key_state "the Desire Store signing key state after the revocation"
+    assert_ds_unchanged "$ds_release_before" ds_release_state "the Desire Store gateway release or pods after the revocation"
     refresh_owner_token || fail "could not mint a token after the revocation"
     response=$(api_request GET "${api_path}/clusters" Bearer "$owner_token")
     require_status "$response" 200 "request after the revocation"

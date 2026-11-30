@@ -1,5 +1,5 @@
-# Removes client-supplied identity and tenant headers before anything else sees
-# them. earlyRequestHeaders is the only header mechanism that runs before the
+# Removes the client-supplied headers listed in headers.strip before anything
+# else sees them. earlyRequestHeaders is the only header mechanism that runs before the
 # authorization filter, so a forged header can never reach Authorino or the API.
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
@@ -12,9 +12,11 @@ spec:
     - group: gateway.networking.k8s.io
       kind: Gateway
       name: {{ include "hyperfleet-gateway.gatewayName" . }}
+  {{- with fromJsonArray (include "hyperfleet-gateway.stripHeaders" .) }}
   headers:
     earlyRequestHeaders:
       remove:
-        {{- range fromJsonArray (include "hyperfleet-gateway.stripHeaders" .) }}
+        {{- range . }}
         - {{ . }}
         {{- end }}
+  {{- end }}
