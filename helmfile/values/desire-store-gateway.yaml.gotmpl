@@ -26,10 +26,65 @@ authorino:
   # AuthConfigs labelled hyperfleet.io/desire-store.
   name: authorino-ds
   authConfigLabelSelectors: hyperfleet.io/desire-store
-  # The wristband, once the operator's AuthConfigs issue one, reaches the
-  # upstream in x-wristband and the caller's Authorization is deleted.
+  # The wristband reaches the upstream in x-wristband and the caller's
+  # Authorization is deleted.
   wristbandHeader: x-wristband
-  policy: null
+  # The fleet-scoped AuthConfig (the Desire Store design's base-hostname
+  # policy): the Adapter and the sweeper authenticate with Hub service-account
+  # tokens minted for the dedicated hyperfleet-desire-store audience — a token
+  # for the general API's hyperfleet-api audience is not a Desire Store
+  # credential. The name anchors the wristband issuer and JWKS URL the Desire
+  # Store API validates (values/base-desire-store.yaml.gotmpl).
+  authConfigName: desire-store-policy
+  authConfigLabels:
+    hyperfleet.io/desire-store: "true"
+  policy:
+    machineIdentity:
+      audience: hyperfleet-desire-store
+      {{- /* The Desire Store design's "deployed adapters": the ones that deliver
+           through the desire store (desireStoreClient), plus the environment's
+           Desire Store callers (the e2e runner in e2e envs). The sweeper joins
+           this list when it deploys. */}}
+      {{- $accounts := list }}
+      {{- range .Values.adapters }}{{ if and (hasKey . "desireStoreClient") .desireStoreClient }}{{ $accounts = append $accounts (printf "%s-hyperfleet-adapter" .name) }}{{ end }}{{ end }}
+      {{- range .Values.desireStoreServiceAccounts | default list }}{{ $accounts = append $accounts . }}{{ end }}
+      allowedServiceAccounts: {{ $accounts | toJson }}
+
+    # Every Desire Store route carries its partition in the path; reject any
+    # other shape so a route change fails closed instead of injecting a wrong
+    # partition (the Authorino spike proved bare positional extraction accepts
+    # arbitrary prefixes).
+    extraAuthorization:
+      - name: require-partition-path
+        patternMatching:
+          patterns:
+            - predicate: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$')" | quote }}
+
+    wristband:
+      # Must match the Desire Store API's audience.
+      audience: hyperfleet-desire-store
+      signingKeySecretName: desire-store-wristband-signing-key
+      claims:
+        # TokenReview has no sub: the SA subject is both the subject and the
+        # caller identity (the sweeper's DeleteDesire-only restriction keys on it).
+        - name: sub
+          selector: auth.identity.user.username
+        - name: hf_identity
+          selector: auth.identity.user.username
+        - name: hf_caller_class
+          value: fleet-scoped
+        - name: hf_partition
+          expression: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$') ? request.path.split('/')[6] : ''" | quote }}
+
+    responseHeaders:
+      # What the after-auth rate limit keys on; also stripped from clients.
+      - name: x-hf-caller-class
+        plain:
+          value: fleet-scoped
+      - name: x-hf-partition
+        plain:
+          expression: {{ printf "request.path.matches('^/api/hyperfleet/desire-store/v1/partitions/[^/]+(/.*)?$') ? request.path.split('/')[6] : ''" | quote }}
+
 
 traffic:
   rateLimit:

@@ -23,6 +23,7 @@ require_command helm
 # upstream selector and two identity providers, which the chart requires.
 render_gateway() {
     helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
+        --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"general"}' \
         --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
         --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
         --set-string authorino.policy.wristband.audience=hyperfleet-api \
@@ -423,57 +424,26 @@ for removed_key in authorino.mode=EDGE authorino.enabled=true authorino.policy.w
     fi
 done
 
-for model in onprem oracle; do
-    if ! out=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" \
-        --set "authorino.policy.tenant.model=$model" \
-        --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
-        --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
-        --set-string authorino.policy.wristband.audience=hyperfleet-api \
-        --set-string 'authorino.policy.identityProviders[0].name=human' \
-        --set-string 'authorino.policy.identityProviders[0].issuerUrl=https://issuer.invalid/oidc' \
-        --set-string 'authorino.policy.identityProviders[0].audience=hyperfleet-api'); then
-        echo "ERROR: render failed for tenant model $model" >&2
-        exit 1
-    fi
-
-    assert_filter_order "$out" \
-        "x-hyperfleet-identity must retain its email mapping" \
-        'x-hyperfleet-identity:' \
-        'selector: auth.identity.email'
-
-    case "$model" in
-        onprem)
-            optional_header=x-tenant-project
-            optional_claim=project_id
-            ;;
-        oracle)
-            optional_header=x-tenant-compartment
-            optional_claim=compartment_id
-            ;;
-    esac
-
-    awk -v header="$optional_header" -v claim="$optional_claim" '
-        index($0, sprintf("%c%s%c:", 34, header, 34)) > 0 || index($0, header ":") > 0 { found_header = 1 }
-        found_header && /when:/ { found_when = 1 }
-        found_header && $0 ~ "selector: auth.identity." claim { found_claim = 1 }
-        END { exit !(found_header && found_when && found_claim) }
-    ' <<<"$out" || {
-        echo "ERROR optional tenant header is not when-gated" >&2
-        exit 1
-    }
-done
-
-if helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" \
-    --set authorino.policy.tenant.model=bogus \
-    --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
-    --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
-    --set-string authorino.policy.wristband.audience=hyperfleet-api \
-    --set-string 'authorino.policy.identityProviders[0].name=human' \
-    --set-string 'authorino.policy.identityProviders[0].issuerUrl=https://issuer.invalid/oidc' \
-    --set-string 'authorino.policy.identityProviders[0].audience=hyperfleet-api' >/dev/null 2>&1; then
-    echo "ERROR: invalid tenant model was accepted" >&2
-    exit 1
-fi
+# Wristband claims, success headers and extra authorization rules pass through
+# from the values in order, with their bodies unchanged: the tenant models live
+# in the Helmfile values (api-gateway.yaml.gotmpl), not in the chart.
+claims_out=$(render_gateway \
+    --set-json 'authorino.policy.wristband.claims=[{"name":"sub","expression":"machine()"}, {"name":"hf_identity","selector":"auth.identity.hf_identity"}]' \
+    --set-json 'authorino.policy.responseHeaders=[{"name":"x-claim-echo","when":[{"selector":"auth.identity.email","operator":"neq","value":""}],"plain":{"selector":"auth.identity.email"}}, {"name":"x-extra","value":"fixed"}]' \
+    --set-json 'authorino.policy.extraAuthorization=[{"name":"require-org","when":[{"selector":"auth.identity.hf_system","operator":"neq","value":"true"}],"patternMatching":{"patterns":[{"selector":"auth.identity.org_id","operator":"neq","value":""}]}}]')
+assert_contains "$claims_out" 'expression: machine()' 'a wristband claims expression does not pass through'
+assert_contains "$claims_out" 'selector: auth.identity.hf_identity' 'a wristband claims selector does not pass through'
+assert_filter_order "$claims_out" \
+    "wristband claims must render in values order" \
+    'machine()' \
+    'auth.identity.hf_identity'
+assert_filter_order "$claims_out" \
+    "a when-gated success header must retain its selector mapping" \
+    'x-claim-echo' \
+    'selector: auth.identity.email'
+assert_contains "$claims_out" 'x-extra' 'a value-shaped success header does not pass through'
+assert_contains "$claims_out" 'require-org' 'an extraAuthorization rule does not pass through'
+assert_contains "$claims_out" 'auth.identity.org_id' 'an extraAuthorization rule body does not pass through'
 
 if ! hosts_out=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" \
     --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
@@ -506,6 +476,10 @@ rendered_objects() {
 # No policy: the AuthConfigs of this gateway come from elsewhere (an operator).
 # This is the shape the desire-store-gateway Helmfile release deploys: it fronts
 # the Desire Store API, which serves plain HTTP, so upstream TLS is off.
+# The fleet policy the desire-store-gateway Helmfile release deploys: machine-only
+# (TokenReview for the dedicated hyperfleet-desire-store audience), the
+# caller-class and partition claims the after-auth rate limit keys on, and the
+# partition-path shape rule.
 second_gateway_args=(
     --set-string fullnameOverride=desire-store-gateway
     --set-string upstream.host=hyperfleet-desire-store
@@ -515,7 +489,15 @@ second_gateway_args=(
     --set-string authorino.name=authorino-ds
     --set-string authorino.wristbandHeader=x-wristband
     --set-string authorino.authConfigLabelSelectors=hyperfleet.io/desire-store
-    --set authorino.policy=null
+    --set-string authorino.authConfigName=desire-store-policy
+    --set-json 'authorino.authConfigLabels={"hyperfleet.io/desire-store":"true"}'
+    --set-string authorino.policy.machineIdentity.audience=hyperfleet-desire-store
+    --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["adapter2-hyperfleet-adapter"]'
+    --set-string authorino.policy.wristband.audience=hyperfleet-desire-store
+    --set-string authorino.policy.wristband.signingKeySecretName=desire-store-wristband-signing-key
+    --set-json 'authorino.policy.wristband.claims=[{"name":"sub","selector":"auth.identity.user.username"},{"name":"hf_caller_class","value":"fleet-scoped"},{"name":"hf_partition","expression":"request.path.split('/')[6]"}]'
+    --set-json 'authorino.policy.responseHeaders=[{"name":"x-hf-caller-class","plain":{"value":"fleet-scoped"}},{"name":"x-hf-partition","plain":{"expression":"request.path.length() > 0"}}]'
+    --set-json 'authorino.policy.extraAuthorization=[{"name":"require-partition-path","patternMatching":{"patterns":[{"predicate":"request.path.matches(^/partitions/.*)"}]}}]'
 )
 if ! first_out=$(render_gateway --namespace default); then
     echo "ERROR: render failed for the first gateway release" >&2
@@ -534,8 +516,29 @@ collisions=$(comm -12 <(rendered_objects <<<"$first_out" | sort) <(rendered_obje
     echo "$collisions" >&2
     exit 1
 }
-assert_not_contains "$second_out" '^kind: AuthConfig$' \
-    'second gateway: AuthConfig rendered although authorino.policy is null'
+# The fleet AuthConfig: machine-only, on the Desire Store's shard, with the
+# dedicated TokenReview audience and its own signing key.
+second_authconfig=$(rendered_document "$second_out" AuthConfig)
+assert_contains "$second_authconfig" '^  name: desire-store-policy$' \
+    'second gateway: the fleet AuthConfig is not named desire-store-policy'
+assert_contains "$second_authconfig" 'hyperfleet.io/desire-store: "true"' \
+    'second gateway: the fleet AuthConfig has no Desire Store shard label'
+assert_not_contains "$second_authconfig" 'hyperfleet.io/gateway' \
+    'second gateway: the fleet AuthConfig carries the general shard label'
+assert_contains "$second_authconfig" '- "hyperfleet-desire-store"' \
+    'second gateway: the fleet AuthConfig does not require the dedicated TokenReview audience'
+assert_not_contains "$second_authconfig" 'jwt:' \
+    'second gateway: the machine-only fleet AuthConfig renders a human provider'
+assert_contains "$second_authconfig" 'value: "hyperfleet-desire-store"' \
+    'second gateway: the wristband audience is not the Desire Store one'
+assert_contains "$second_authconfig" 'name: "desire-store-wristband-signing-key"' \
+    'second gateway: the fleet AuthConfig does not name its own signing key'
+assert_contains "$second_authconfig" 'value: fleet-scoped' \
+    'second gateway: the caller-class claim or header is missing'
+assert_contains "$second_authconfig" 'require-partition-path' \
+    'second gateway: the partition-path rule is missing'
+assert_contains "$second_out" 'desire-store-wristband-signing-key' \
+    'second gateway: the key hooks do not manage the fleet signing key'
 assert_contains "$second_out" 'authConfigLabelSelectors: "hyperfleet.io/desire-store"' \
     'second gateway: Authorino shard selector missing'
 assert_contains "$(rendered_document "$second_out" Gateway)" '^  name: desire-store-gateway$' \
@@ -727,7 +730,7 @@ assert_contains "$second_eep" 'replace("x-wristband", token)' 'second gateway: t
 assert_contains "$second_eep" 'remove("authorization")' 'second gateway: the caller authorization header is not deleted'
 
 general_authconfig=$(rendered_document "$(render_gateway)" AuthConfig)
-assert_contains "$general_authconfig" '^    hyperfleet.io/gateway: general$' 'the general AuthConfig has no shard label'
+assert_contains "$general_authconfig" 'hyperfleet.io/gateway: "general"' 'the general AuthConfig has no shard label'
 assert_not_contains "$general_authconfig" 'hyperfleet.io/desire-store' 'the general AuthConfig carries the Desire Store label'
 assert_contains "$(rendered_document "$(render_gateway)" Authorino)" 'authConfigLabelSelectors: "hyperfleet.io/gateway=general"' \
     'the general Authorino does not select the general shard label'
@@ -909,5 +912,21 @@ for bad_rl in \
         exit 1
     fi
 done
+
+# A machine-only policy (no identityProviders) is valid: the fleet AuthConfig
+# uses it. A policy with neither providers nor machineIdentity is rejected.
+machine_only=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 \
+    --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
+    --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"general"}' \
+    --set-string authorino.policy.machineIdentity.audience=hyperfleet-desire-store \
+    --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["adapter2-hyperfleet-adapter"]' \
+    --set-string authorino.policy.wristband.audience=hyperfleet-desire-store \
+    --set-string authorino.policy.wristband.signingKeySecretName=desire-store-wristband-signing-key)
+assert_not_contains "$machine_only" 'jwt:' 'a machine-only policy renders a human provider'
+assert_contains "$machine_only" 'hyperfleet-desire-store' 'a machine-only policy drops its TokenReview audience'
+if render_gateway --set 'authorino.policy.machineIdentity=null' >/dev/null 2>&1; then
+    echo "ERROR: a policy without machineIdentity was accepted" >&2
+    exit 1
+fi
 
 echo "OK: gateway internal TLS, Authorino, and wristband templates valid"

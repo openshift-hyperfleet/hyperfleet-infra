@@ -144,11 +144,12 @@ listener except one marked `authenticated: false`.
 {{- end }}
 
 {{/*
-Name of the AuthConfig this chart renders. The API's Helmfile values build its
-wristband issuer URL from it, so it is not configurable.
+Name of the AuthConfig this chart renders. The API gateway's Helmfile values
+build their wristband issuer URL from the default, so a release that changes
+it must know what its upstream validates.
 */}}
 {{- define "hyperfleet-gateway.authConfigName" -}}
-hyperfleet-tenant-policy
+{{- .Values.authorino.authConfigName -}}
 {{- end }}
 
 {{/*

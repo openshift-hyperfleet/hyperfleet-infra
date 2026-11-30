@@ -1,18 +1,5 @@
 {{- if include "hyperfleet-gateway.authConfigEnabled" . }}
 {{- $policy := .Values.authorino.policy }}
-{{- /* Claim and header names per tenant model. A new model needs a matching change to the API's tenant dimensions, so this is not a value. */}}
-{{- $models := dict
-    "onprem" (dict "requiredRule" "require-org"
-      "required" (dict "claim" "org_id" "header" "x-tenant-org")
-      "optional" (dict "claim" "project_id" "header" "x-tenant-project"))
-    "oracle" (dict "requiredRule" "require-tenancy-ocid"
-      "required" (dict "claim" "tenancy_ocid" "header" "x-tenant-tenancy-ocid")
-      "optional" (dict "claim" "compartment_id" "header" "x-tenant-compartment")) }}
-{{- $model := $policy.tenant.model | default "onprem" }}
-{{- $cfg := index $models $model }}
-{{- if not $cfg }}
-{{- fail (printf "authorino.policy.tenant.model %q is not one of onprem|oracle" $model) }}
-{{- end }}
 {{- $allowedServiceAccountsPattern := list }}
 {{- range $policy.machineIdentity.allowedServiceAccounts }}
 {{- $allowedServiceAccountsPattern = append $allowedServiceAccountsPattern (regexQuoteMeta .) }}
@@ -32,16 +19,16 @@
 {{- end }}
 {{- $_ = set $providerIssuers .issuerUrl true }}
 {{- end }}
-# Gateway auth policy (stable name; tenant model swap replaces in place).
+# Gateway auth policy (stable name; a tenant model swap replaces it in place).
 apiVersion: authorino.kuadrant.io/v1beta3
 kind: AuthConfig
 metadata:
   name: {{ include "hyperfleet-gateway.authConfigName" . }}
   labels:
     {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
-    # The shard label: the general gateway's Authorino selects it (authorino.authConfigLabelSelectors),
-    # and the Desire Store's dedicated Authorino does not, so the two never load the same AuthConfig.
-    hyperfleet.io/gateway: general
+    {{- range $key, $value := .Values.authorino.authConfigLabels }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
 spec:
   # Matched request authority: always the gateway Service DNS + localhost,
   # plus any extra hostnames configured via authorino.hosts (AUTHORINO_HOSTS).
@@ -129,17 +116,10 @@ spec:
           - selector: auth.identity.user.username
             operator: matches
             value: {{ printf "^system:serviceaccount:%s:(%s)$" .Release.Namespace ($allowedServiceAccountsPattern | join "|") | quote }}
-    # Required tenant claim must be non-empty.
-    {{ $cfg.requiredRule | quote }}:
-      when:
-        - selector: auth.identity.hf_system
-          operator: neq
-          value: "true"
-      patternMatching:
-        patterns:
-          - selector: auth.identity.{{ $cfg.required.claim }}
-            operator: neq
-            value: ""
+    {{- range $policy.extraAuthorization }}
+    {{ .name | quote }}:
+      {{- toYaml (omit . "name") | nindent 6 }}
+    {{- end }}
   response:
     success:
       dynamicMetadata:
@@ -155,45 +135,13 @@ spec:
             customClaims:
               aud:
                 value: {{ $policy.wristband.audience | quote }}
-              sub:
-                expression: "auth.identity.hf_system == 'true' ? auth.identity.user.username : auth.identity.hf_identity"
-              hf_identity:
-                selector: auth.identity.hf_identity
-              hf_system:
-                selector: auth.identity.hf_system
-              {{ $cfg.required.claim | quote }}:
-                expression: {{ printf "%s in auth.identity ? auth.identity[%s] : ''" ($cfg.required.claim | toJson) ($cfg.required.claim | toJson) | quote }}
-              {{ $cfg.optional.claim | quote }}:
-                expression: {{ printf "%s in auth.identity ? auth.identity[%s] : ''" ($cfg.optional.claim | toJson) ($cfg.optional.claim | toJson) | quote }}
+              {{- range $policy.wristband.claims }}
+              {{ .name | quote }}:
+                {{- toYaml (omit . "name") | nindent 16 }}
+              {{- end }}
       headers:
-        # "true" for machine callers (hyperfleet-components), "false" for humans.
-        x-hyperfleet-system:
-          plain:
-            selector: auth.identity.hf_system
-        x-hyperfleet-identity:
-          # when-gated: machine callers have no email claim (avoids "<nil>").
-          when:
-            - selector: auth.identity.email
-              operator: neq
-              value: ""
-          plain:
-            selector: auth.identity.email
-        {{ $cfg.required.header | quote }}:
-          # when-gated: machine callers are exempt from the required claim (see
-          # the {{ $cfg.requiredRule }} authorization rule above) and have no
-          # claim to put here (avoids "<nil>").
-          when:
-            - selector: auth.identity.{{ $cfg.required.claim }}
-              operator: neq
-              value: ""
-          plain:
-            selector: auth.identity.{{ $cfg.required.claim }}
-        {{ $cfg.optional.header | quote }}:
-          # when-gated: omit optional header when claim absent (avoids "<nil>").
-          when:
-            - selector: auth.identity.{{ $cfg.optional.claim }}
-              operator: neq
-              value: ""
-          plain:
-            selector: auth.identity.{{ $cfg.optional.claim }}
+        {{- range $policy.responseHeaders }}
+        {{ .name | quote }}:
+          {{- toYaml (omit . "name") | nindent 10 }}
+        {{- end }}
 {{- end }}

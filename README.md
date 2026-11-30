@@ -419,8 +419,17 @@ side by side and fails if their objects collide.
 The Desire Store gateway is deployed this way in every environment (release
 `desire-store-gateway`, values `helmfile/values/desire-store-gateway.yaml.gotmpl`):
 it fronts the Desire Store API over plain HTTP (`upstream.tls: false`, until the
-Desire Store serves TLS) and renders no AuthConfig, so its Authorino fails closed
-and denies every request until the operator's AuthConfigs land (HYPERFLEET-1831).
+Desire Store serves TLS). It renders the fleet-scoped AuthConfig
+(`desire-store-policy`): the Adapter and the sweeper authenticate with Hub
+service-account tokens minted for the dedicated `hyperfleet-desire-store`
+TokenReview audience — a token for the general API's `hyperfleet-api` audience is
+not a Desire Store credential (`MACHINE_TOKEN_AUDIENCE=hyperfleet-desire-store
+make mint-machine-token`). The wristband it issues carries the caller class,
+identity and partition (read from the request path) and leaves in `x-wristband`,
+matching the Desire Store API's issuer and audience. Per-partition bindings —
+one AuthConfig per registered management cluster, on that partition's hostname —
+come with the Desire Store operator (HYPERFLEET-1831); until then, requests on a
+partition hostname are denied (Authorino matches no AuthConfig for it).
 
 **Rate limiting.** `traffic.rateLimit` layers two local limits (the Desire Store
 design: limit invalid traffic before authorization, caller-class and partition

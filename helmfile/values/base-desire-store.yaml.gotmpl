@@ -39,6 +39,6 @@ config:
     # and the desire-store-policy AuthConfig name is the operator's to fix.
     # The CA stays the system trust store until the Desire Store gateway
     # deploys its internal CA.
-    issuer: {{ printf "https://authorino-authorino-ds-oidc.%s.svc:8083/%s/desire-store-policy/wristband" .Release.Namespace .Release.Namespace | quote }}
+    issuer: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband" .Release.Namespace .Release.Namespace | quote }}
     audience: hyperfleet-desire-store
-    jwksUrl: {{ printf "https://authorino-authorino-ds-oidc.%s.svc:8083/%s/desire-store-policy/wristband/.well-known/openid-connect/certs" .Release.Namespace .Release.Namespace | quote }}
+    jwksUrl: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband/.well-known/openid-connect/certs" .Release.Namespace .Release.Namespace | quote }}

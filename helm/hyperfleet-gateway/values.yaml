@@ -132,10 +132,21 @@ authorino:
   # over the caller's credential; any other name carries the raw token, deletes the
   # caller's `authorization` after it, and is stripped from client requests.
   wristbandHeader: authorization
+  # Name of the AuthConfig this chart renders. The API's Helmfile values build
+  # their wristband issuer URL from the default, so a release that changes it
+  # must know what its upstream validates.
+  authConfigName: hyperfleet-tenant-policy
+  # The shard label on the AuthConfig. No default: Helm merges maps, so a
+  # default would leak into every release's labels. It must match the release's
+  # own authConfigLabelSelectors, so a second Authorino in the namespace never
+  # loads this AuthConfig.
+  authConfigLabels: {}
 
   # Set `policy: null` when the AuthConfigs come from elsewhere (an operator).
   policy:
-    # At least one is required. Helmfile supplies the human provider.
+    # Human identity providers (optional: a machine-only policy has none, and
+    # is fail-closed — no providers plus an empty machine allow-list denies
+    # everything). Helmfile supplies the human provider.
     identityProviders: []
     # - name: human-jwt
     #   issuerUrl: https://idp.example.com/realms/hyperfleet
@@ -153,9 +164,13 @@ authorino:
       # sentinels and adapters. Empty denies every machine caller (fail-closed).
       allowedServiceAccounts: []
 
-    # Active AuthConfig model (onprem|oracle). Keep in sync with base-api tenant dimensions.
-    tenant:
-      model: onprem
+    # Extra authorization rules, rendered after the built-in identity and
+    # service-account rules. Each item is one named Authorino authorization
+    # rule; the body (patternMatching, cel, ...) passes through unchanged.
+    extraAuthorization: []
+    # - name: require-partition-path
+    #   cel:
+    #     expression: request.path.matches('^/api/[^/]+/partitions/[^/]+(/.*)?$')
 
     # The signing Secret holds a PKCS#1 RSA key.pem, required by the pinned
     # Authorino version. The first listed key signs; make rotate-wristband-key
@@ -173,3 +188,15 @@ authorino:
       # Set only by make rotate-wristband-key, signer first. Empty keeps the keys
       # the AuthConfig already lists.
       signingKeys: []
+      # Wristband claims beyond aud, in order. Each item is one named claim;
+      # the body (value, selector or expression) passes through unchanged.
+      claims: []
+      # - name: hf_identity
+      #   selector: auth.identity.hf_identity
+
+    # Success headers set toward the upstream, in order. Each item is one named
+    # header; the body (value, plain, when) passes through unchanged.
+    responseHeaders: []
+    # - name: x-hf-caller-class
+    #   value: fleet-scoped
+

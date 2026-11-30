@@ -3,6 +3,8 @@
 # releases, so their ServiceAccounts are not derivable here. DeployAdapter sets
 # fullnameOverride to the generated release name (adapter-<plural>-<role>), which
 # makes the ServiceAccount exactly that name.
+desireStoreServiceAccounts:
+  - {{ $runnerServiceAccount | quote }}
 additionalMachineServiceAccounts:
   - "adapter-clusters-cl-stuck"
   - "adapter-clusters-cl-param-error"

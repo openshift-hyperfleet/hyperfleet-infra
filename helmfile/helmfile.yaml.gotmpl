@@ -33,6 +33,9 @@ values:
   # TokenReview audience shared by gateway AuthConfig and adapter/sentinel clients.
   - machineIdentityAudience: hyperfleet-api
   - additionalMachineServiceAccounts: []
+  # Desire Store machine callers that are not derivable from the adapter list
+  # (the e2e runner in e2e environments; the sweeper joins when it deploys).
+  - desireStoreServiceAccounts: []
   # The desire store: the redis release's Service and port in this namespace.
   # Remote adapters write to it and the applier reads it, so both always use
   # the same store.
