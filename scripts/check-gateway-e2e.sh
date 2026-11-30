@@ -2,7 +2,9 @@
 # shellcheck disable=SC2016
 # The single-quoted curl pod scripts and jq filters expand their own variables.
 # Exercise the gateway identity boundary, tenant isolation, machine callers,
-# reconciliation, tenant-model switching, and the API ingress NetworkPolicy.
+# reconciliation, tenant-model switching, the API ingress NetworkPolicy, and the
+# Desire Store gateway: shard symmetry, cluster bindings, rate limiting and its
+# ingress NetworkPolicy.
 
 set -euo pipefail
 
@@ -22,6 +24,10 @@ GATEWAY_E2E_TIMEOUT="${GATEWAY_E2E_TIMEOUT:-300}"
 GATEWAY_E2E_POLL_INTERVAL="${GATEWAY_E2E_POLL_INTERVAL:-5}"
 
 api_path="/api/hyperfleet/v1"
+ds_path="/api/hyperfleet/desire-store/v1"
+DS_GATEWAY_NAME="${DS_GATEWAY_NAME:-desire-store-gateway}"
+DS_API_SERVICE="${DS_API_SERVICE:-hyperfleet-desire-store}"
+DS_AUDIENCE=hyperfleet-desire-store
 SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 run_id="$(date +%s)-${RANDOM}"
@@ -47,7 +53,7 @@ current_hint=""
 passed=0
 
 usage() {
-    echo "usage: $0 {human|current-model|full|rotation|shard}" >&2
+    echo "usage: $0 {human|current-model|full|rotation|desire-store}" >&2
 }
 
 error() {
@@ -127,7 +133,7 @@ configure_model() {
 
 validate_inputs() {
     case "$PHASE" in
-        human|current-model|full|rotation|shard) ;;
+        human|current-model|full|rotation|desire-store) ;;
         *) usage; exit 1 ;;
     esac
     if [[ "$PHASE" == "full" && "$HELMFILE_ENV" != "kind" ]]; then
@@ -136,6 +142,12 @@ validate_inputs() {
     require_command kubectl
     require_command jq
     [[ -n "$NAMESPACE" ]] || fail "NAMESPACE is required"
+    if [[ "$PHASE" == "desire-store" ]]; then
+        # The Desire Store phase mints no human tokens: it needs neither the
+        # mock issuer nor tenant isolation.
+        configure_model
+        return
+    fi
     [[ "$OIDC_ISSUER_MODE" == "mock" ]] || fail "$PHASE requires OIDC_ISSUER_MODE=mock"
     [[ "$TENANT_ISOLATION_ENABLED" == "true" ]] || fail "$PHASE requires TENANT_ISOLATION_ENABLED=true"
     configure_model
@@ -149,6 +161,8 @@ api_request() {
     local path="$2"
     local scheme="$3"
     local token="$4"
+    # The Desire Store checks target the other gateway through the same helper.
+    local gateway_service="${REQUEST_GATEWAY:-$GATEWAY_SERVICE}"
     local body=""
     if (( $# >= 5 )); then
         body="$5"
@@ -192,7 +206,7 @@ fi
 status=$(curl "$@")
 printf "%s\\n" "$status"
 cat /tmp/response
-' -- "$method" "$path" "$scheme" "$body" "$GATEWAY_SERVICE" "$@"
+' -- "$method" "$path" "$scheme" "$body" "$gateway_service" "$@"
 }
 
 # The helper's diagnostics are shown only when minting fails. Callers override
@@ -230,15 +244,21 @@ expect_denied_at_gateway() {
     local scheme="$2"
     local token="$3"
     local expected="${4:-401|403}"
-    local path="${api_path}/gateway-e2e-${name}-${TENANT_MODEL}-${run_id}"
+    # The Desire Store checks deny on the other gateway and under another path
+    # base; extra arguments become request headers (e.g. the partition Host).
+    local gateway="${REQUEST_GATEWAY_NAME:-$GATEWAY_NAME}"
+    local base_path="${REQUEST_PATH_BASE:-$api_path}"
+    local path="${base_path}/gateway-e2e-${name}-${TENANT_MODEL}-${run_id}"
     local response entry deadline
-    response=$(api_request GET "$path" "$scheme" "$token")
+    shift 3
+    if (( $# )); then expected="$1"; shift; fi
+    response=$(api_request GET "$path" "$scheme" "$token" "" "$@")
     require_status "$response" "$expected" "$name request"
     deadline=$((SECONDS + GATEWAY_E2E_TIMEOUT))
     while (( SECONDS < deadline )); do
         # Envoy writes access log lines asynchronously, and a pod that cannot
         # serve logs yet is read again on the next poll.
-        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${GATEWAY_NAME}" \
+        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${gateway}" \
             --container envoy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
         if [[ -n "$entry" ]]; then
             [[ "$entry" == *" UAEX "* && "$entry" == *'"-"' ]] \
@@ -311,6 +331,8 @@ cleanup_resources() {
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
     kubectl delete authconfig --namespace "$NAMESPACE" -l hyperfleet.io/gateway-e2e-run="${run_id}" \
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
+    NAMESPACE="$NAMESPACE" HELMFILE_ENV="${HELMFILE_ENV}" "$SCRIPT_DIR/desire-store-cluster.sh" \
+        unregister --all >/dev/null 2>&1 || rc=1
     rm -f "$mint_log"
     [[ -z "$rotation_output" ]] || rm -f "$rotation_output"
     return "$rc"
@@ -523,54 +545,208 @@ printf "gateway=%s api_exit=%s api=%s\\n" "$gateway" "$api_exit" "$api"
     pass
 }
 
-# Shard isolation: the gateway's Authorino selects exactly the AuthConfigs
-# labeled hyperfleet.io/gateway=general. A decoy labeled for another shard (the
-# Desire Store's) claims the gateway's hosts with a policy that authorizes
-# everyone. It must not take effect: a request the decoy would authorize (no
-# credential at all) must still be denied, and it must stay status-less, because
-# Authorino sets a status on every AuthConfig it watches. Authorino lets the
-# incumbent policy keep a duplicated host, so a wrongly watched decoy can be
-# behaviorally inert — the status assertion is what catches that case; the
-# request assertion is the contract, and catches a decoy that ever wins the host.
-run_shard_isolation() {
-    local hosts decoy poll conditions
-    check "the gateway's Authorino loads no AuthConfig of another shard" \
-        "hyperfleet.io/gateway=general is the shard selector; a decoy AuthConfig must stay status-less and authorize nothing"
-    hosts=$(kubectl get authconfig hyperfleet-tenant-policy --namespace "$NAMESPACE" \
-        -o json | jq -c '.spec.hosts') \
-        || fail "could not read the hosts of the live AuthConfig"
-    decoy="hf-gateway-e2e-shard-${run_id}"
-    kubectl apply --namespace "$NAMESPACE" -f - >/dev/null <<DECOY
-apiVersion: authorino.kuadrant.io/v1beta3
-kind: AuthConfig
-metadata:
-  name: ${decoy}
-  labels:
-    hyperfleet.io/gateway-e2e-run: "${run_id}"
-    hyperfleet.io/desire-store: ""
-spec:
-  hosts: ${hosts}
-  authentication:
-    "decoy":
-      anonymous: {}
-DECOY
-    for (( poll = 0; poll < 3; poll++ )); do
+# A request forwarded by the Desire Store gateway: the data plane is not
+# mounted yet (HYPERFLEET-1671), so the response is its plain-text 404 — and the
+# access log must show via_upstream, never the UAEX flag of an ext_authz denial.
+expect_ds_forwarded() {
+    local name="$1"
+    local scheme="$2"
+    local token="$3"
+    local extra_host="${4:-}"
+    # The path partition makes the request unique; the fleet policy's shape rule
+    # requires the /partitions/ prefix, so the unique segment lives there.
+    local path_partition="${5:-gateway-e2e-${name}-${run_id}}"
+    local path="${ds_path}/partitions/${path_partition}/desires"
+    local response entry deadline
+    local headers=()
+    [[ -z "$extra_host" ]] || headers=("Host: ${extra_host}")
+    response=$(REQUEST_GATEWAY="$DS_GATEWAY_NAME" api_request GET "$path" "$scheme" "$token" "" ${headers[@]+"${headers[@]}"})
+    require_status "$response" 404 "$name request"
+    [[ "$(response_body "$response")" == *"404 page not found"* ]] \
+        || fail "$name was answered by the gateway, not the Desire Store data plane (body: $(response_body "$response" | head -c 80))"
+    deadline=$((SECONDS + GATEWAY_E2E_TIMEOUT))
+    while (( SECONDS < deadline )); do
+        entry=$(kubectl logs --namespace "$NAMESPACE" -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
+            --container envoy --since=10m --tail=-1 2>/dev/null | grep -F -- " ${path} " || true)
+        if [[ -n "$entry" ]]; then
+            [[ "$entry" == *" via_upstream "* ]] \
+                || fail "the Desire Store gateway denied $path at ext_authz instead of forwarding it"
+            return
+        fi
         sleep "$GATEWAY_E2E_POLL_INTERVAL"
-        # Read the whole object and extract with jq: a status-less AuthConfig is
-        # an absent .status, not a failed read, and a failed read must fail the
-        # check instead of passing as empty.
-        conditions=$(kubectl get authconfig "$decoy" --namespace "$NAMESPACE" -o json \
-            | jq -r '(.status.conditions // []) | map(.type) | join(" ")') \
-            || fail "could not read the decoy AuthConfig $decoy"
-        [[ -z "$conditions" ]] || fail "the general Authorino watched $decoy (status: $conditions)"
     done
-    [[ "$(kubectl get authconfig hyperfleet-tenant-policy --namespace "$NAMESPACE" \
-        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')" == "True" ]] \
-        || fail "the real AuthConfig is not Ready; the decoy proves nothing without a live watcher"
-    # The decoy authorizes everyone, so a request with no credential at all
-    # would pass under it; the real policy must deny it.
-    expect_denied_at_gateway decoy-shard none ""
-    kubectl delete authconfig --namespace "$NAMESPACE" "$decoy" --wait=false >/dev/null
+    fail "Desire Store gateway access log has no entry for $path within ${GATEWAY_E2E_TIMEOUT}s"
+}
+
+# A denial on the Desire Store gateway. Status codes are ambiguous there —
+# Authorino's no-AuthConfig denial is a 404, the same code the data plane
+# answers — so the proof is the UAEX access-log flag, never the code.
+expect_ds_denied() {
+    local name="$1"
+    local scheme="$2"
+    local token="$3"
+    local extra_host="${4:-}"
+    local path_partition="${5:-gateway-e2e-${name}-${run_id}}"
+    local headers=()
+    # Arguments beyond the fifth are extra request headers (forged-header checks).
+    if (( $# > 5 )); then shift 5; else shift $#; fi
+    [[ -z "$extra_host" ]] || headers=("Host: ${extra_host}")
+    headers+=("$@")
+    REQUEST_GATEWAY_NAME="$DS_GATEWAY_NAME" REQUEST_PATH_BASE="$ds_path/partitions/${path_partition}" \
+        expect_denied_at_gateway "$name" "$scheme" "$token" '401|403|404' ${headers[@]+"${headers[@]}"}
+}
+
+# Mint a projected ServiceAccount token for one audience.
+mint_sa_token() {
+    local sa_name="$1"
+    local audience="$2"
+    kubectl create token "$sa_name" --namespace "$NAMESPACE" --audience="$audience"
+}
+
+# One service account from the fleet AuthConfig's allow-list, the desire-store
+# adapters this environment deploys. The CR is the source of truth.
+fleet_allow_listed_sa() {
+    kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" \
+        -o jsonpath='{.spec.authorization.restrict-system-subjects.patternMatching.patterns[0].value}' \
+        | grep -oE 'system:serviceaccount:[^:]+:[^:)]+' | head -n 1
+}
+
+# In-pod request burst against the Desire Store gateway; prints the status
+# codes one per line. Sequential kubectl execs are too slow to trip buckets,
+# so the loop runs inside one pod.
+ds_burst() {
+    local count="$1"
+    local host="$2"
+    local authorization="$3"
+    kubectl exec --namespace "$NAMESPACE" deploy/"$DS_API_SERVICE" -- sh -c "
+for i in \$(seq 1 $count); do
+    curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: $host' -H 'Authorization: $authorization' \
+        http://${DS_GATEWAY_NAME}:8000${ds_path}/partitions/gateway-e2e-burst-${run_id}/desires --max-time 5
+done" 2>/dev/null
+}
+
+run_desire_store() {
+    local ds_sa ds_sa_name ds_token api_token sentinel_sa sentinel_token partition other_sa response codes
+    kubectl wait --for=condition=Programmed "gateway/${DS_GATEWAY_NAME}" --namespace "$NAMESPACE" \
+        --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+    kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
+        -l "gateway.envoyproxy.io/owning-gateway-name=${DS_GATEWAY_NAME}" \
+        --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+    kubectl wait --for=condition=Available "deployment/${DS_API_SERVICE}" --namespace "$NAMESPACE" \
+        --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+    kubectl wait --for=condition=Ready authconfig/desire-store-policy \
+        --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+
+    ds_sa=$(fleet_allow_listed_sa) || fail "could not read the fleet AuthConfig's allow-list"
+    [[ -n "$ds_sa" ]] || fail "the fleet AuthConfig allow-lists no service account; is the Desire Store gateway deployed?"
+    ds_sa_name="${ds_sa##*:}"
+    sentinel_sa=$(kubectl get serviceaccount --namespace "$NAMESPACE" \
+        -l app.kubernetes.io/name=hyperfleet-sentinel -o name | head -n 1 | cut -d/ -f2)
+    [[ -n "$sentinel_sa" ]] || fail "no Sentinel service account found in $NAMESPACE"
+    partition="e2e-${run_id}"
+
+    check "the same credential authenticates on one gateway and is denied on the other, both ways" \
+        "the two Authorinos must stay disjoint: audience and shard label separate them"
+    sentinel_token=$(mint_sa_token "$sentinel_sa" hyperfleet-api)
+    response=$(api_request GET "${api_path}/clusters" ServiceAccount "$sentinel_token")
+    require_status "$response" 200 "sentinel request through the general gateway"
+    expect_ds_denied shard-sentinel ServiceAccount "$sentinel_token"
+    ds_token=$(mint_sa_token "$ds_sa_name" "$DS_AUDIENCE")
+    expect_denied_at_gateway shard-ds-credential ServiceAccount "$ds_token" '401|403'
+    pass
+
+    check "the Desire Store fleet policy admits only its audience, its callers and the partition path shape"
+    api_token=$(mint_sa_token "$ds_sa_name" hyperfleet-api)
+    expect_ds_forwarded fleet-token ServiceAccount "$ds_token"
+    expect_ds_denied fleet-no-credential none ""
+    expect_ds_denied fleet-wrong-audience ServiceAccount "$api_token"
+    other_sa=$(kubectl get serviceaccount --namespace "$NAMESPACE" \
+        -l app.kubernetes.io/name=hyperfleet-adapter -o name | grep -v "${ds_sa_name}" | head -n 1 | cut -d/ -f2)
+    [[ -n "$other_sa" ]] || fail "no other adapter service account found in $NAMESPACE"
+    expect_ds_denied fleet-unlisted-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")"
+    expect_ds_denied fleet-malformed-path ServiceAccount "$ds_token"
+    pass
+
+    # The full forged-header check (the API echoing what it received) waits for
+    # the data plane (HYPERFLEET-1671); provable now: a forged wristband, with
+    # the caller-class and partition headers forged alongside it, authenticates
+    # nothing — it is stripped before authorization, not honored.
+    check "a forged wristband is not a credential"
+    expect_ds_denied forged-wristband none "" "${partition}.desire-store" "x-wristband: forged" \
+        "x-hf-partition: forged" "x-hf-caller-class: forged"
+    pass
+
+    check "registering a cluster binds its service account to its partition hostname"
+    NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
+        register "$partition" --service-account "$ds_sa" >/dev/null \
+        || fail "registering partition $partition failed"
+    kubectl wait --for=condition=Ready "authconfig/desire-store-${partition}" \
+        --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+    expect_ds_forwarded binding-own-partition ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
+    expect_ds_denied binding-other-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")" "${partition}.desire-store" "$partition"
+    expect_ds_denied binding-cross-partition ServiceAccount "$ds_token" "${partition}.desire-store" "other-${partition}"
+    expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '401|403|404' "Host: ${partition}.desire-store"
+    pass
+
+    check "rate-limited requests carry Retry-After and the rate-limit problem type"
+    codes=$(ds_burst 30 "${partition}.desire-store" "ServiceAccount ${ds_token}")
+    [[ "$(grep -c 429 <<<"$codes")" -gt 0 ]] || fail "a 30-request burst produced no 429 (codes: $(tr '\n' ' ' <<<"$codes"))"
+    response=$(REQUEST_GATEWAY="$DS_GATEWAY_NAME" api_request GET \
+        "${ds_path}/partitions/${partition}/gateway-e2e-ratelimit-${run_id}/desires" ServiceAccount "$ds_token" \
+        "" "Host: ${partition}.desire-store")
+    require_status "$response" 429 "rate-limited request"
+    [[ "$(response_body "$response")" == *HYPERFLEET-LMT-001* ]] \
+        || fail "the 429 body is not the rate-limit problem type: $(response_body "$response" | head -c 80)"
+    pass
+
+    check "traffic the gateway denies is still rate limited before authorization"
+    codes=$(ds_burst 10 "unregistered-${run_id}.desire-store" "ServiceAccount ${ds_token}")
+    [[ "$(grep -c 429 <<<"$codes")" -gt 0 ]] \
+        || fail "a burst against an unregistered hostname produced no 429 (codes: $(tr '\n' ' ' <<<"$codes"))"
+    pass
+
+    check "unregistering a cluster revokes it within the accepted window"
+    NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
+        unregister "$partition" >/dev/null || fail "unregistering partition $partition failed"
+    local revoked=false
+    deadline=$((SECONDS + 90))
+    while (( SECONDS < deadline )); do
+        response=$(REQUEST_GATEWAY="$DS_GATEWAY_NAME" api_request GET \
+            "${ds_path}/partitions/${partition}/gateway-e2e-revoked-${run_id}/desires" ServiceAccount "$ds_token" \
+            "" "Host: ${partition}.desire-store")
+        if [[ "$(response_status "$response")" != 404 || "$(response_body "$response")" != *"404 page not found"* ]]; then
+            revoked=true
+            break
+        fi
+        sleep "$GATEWAY_E2E_POLL_INTERVAL"
+    done
+    [[ "$revoked" == true ]] || fail "partition $partition was still forwarded 90s after unregistering"
+    expect_ds_denied revoked ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
+    pass
+
+    check "partition cleanup never touches the fleet AuthConfig"
+    NAMESPACE="$NAMESPACE" HELMFILE_ENV="$HELMFILE_ENV" "$SCRIPT_DIR/desire-store-cluster.sh" \
+        unregister --all >/dev/null || fail "unregister --all failed"
+    kubectl get authconfig desire-store-policy --namespace "$NAMESPACE" >/dev/null 2>&1 \
+        || fail "unregister --all deleted the fleet AuthConfig"
+    pass
+
+    check "the Desire Store API is reachable only through its gateway" \
+        "use the kind cluster from make local-up-kind, which installs Cilium and the NetworkPolicies"
+    local ds_result_pattern='gateway=([0-9]+) store_exit=([0-9]+) store=([0-9]+)'
+    local output
+    output=$(kubectl run "hf-gateway-e2e-ds-netpol-${run_id}" --namespace "$NAMESPACE" \
+        --labels="$pod_labels" \
+        --image="$CURL_IMAGE" --restart=Never --rm --quiet --attach --command -- sh -c '
+gateway=$(curl -s --connect-timeout 5 --max-time 10 -o /dev/null -w "%{http_code}" "http://$1:8000/api/hyperfleet/desire-store/v1/partitions/p/desires")
+store=$(curl -s --connect-timeout 5 --max-time 10 -o /dev/null -w "%{http_code}" "http://$2:8000/api/hyperfleet/desire-store/v1/partitions/p/desires")
+store_exit=$?
+printf "gateway=%s store_exit=%s store=%s\n" "$gateway" "$store_exit" "$store"
+' -- "$DS_GATEWAY_NAME" "$DS_API_SERVICE") || fail "Desire Store NetworkPolicy probe pod failed"
+    [[ "$output" =~ $ds_result_pattern ]] || fail "Desire Store NetworkPolicy probe printed no result: $output"
+    [[ "${BASH_REMATCH[1]}" != "000" ]] || fail "the Desire Store gateway is unreachable from the probe pod"
+    [[ "${BASH_REMATCH[2]}" == "28" && "${BASH_REMATCH[3]}" == "000" ]] \
+        || fail "direct Desire Store request was not dropped by NetworkPolicy (curl exit ${BASH_REMATCH[2]}, HTTP ${BASH_REMATCH[3]})"
     pass
 }
 
@@ -581,7 +757,7 @@ run_full() {
     local token
     run_network_policy_probe
     run_current_model
-    run_shard_isolation
+    run_desire_store
 
     # The mock issuer serves both models, so on-prem tokens are minted after
     # the switch with the claims the on-prem pass just accepted. No token has
@@ -699,5 +875,5 @@ case "$PHASE" in
     current-model) run_current_model ;;
     full) run_full ;;
     rotation) run_rotation ;;
-    shard) run_shard_isolation ;;
+    desire-store) run_desire_store ;;
 esac
