@@ -1,11 +1,10 @@
 # Wristband signing-key lifecycle tools
 
-This directory defines the image that will replace the legacy Bitnami kubectl
+This directory defines the image that replaced the legacy Bitnami kubectl
 image used by the `hyperfleet-gateway` chart's wristband signing-key hooks
 (`wristband-key-provisioner` and `wristband-key-cleanup`), which may be removed
-from the public registry (HYPERFLEET-1761). Until that cutover lands, the chart
-still pins the Bitnami image; switching it to this image's digest is the
-follow-up change of HYPERFLEET-1761.
+from the public registry (HYPERFLEET-1761). The cutover is complete: the chart
+pins this image's promoted digest (see [Pinning](#pinning)).
 
 ## Contents
 
@@ -83,11 +82,10 @@ The component belongs to the `hyperfleet-internal` Application — not the
 `hyperfleet` product Application of ADR-0014, whose single auto-release RPA is
 scoped to the service components. `hyperfleet-internal` is the shared home for
 internal components (the precedent is `hyperfleet-charts`, the Application the
-org uses for chart artifacts). Consequence: promotion requires a ReleasePlan
-and ReleasePlanAdmission for `hyperfleet-internal` that do not
-exist yet and must be created by the Konflux owners when the component is
-registered; until then builds publish to `redhat-user-workloads` but nothing
-is released.
+org uses for chart artifacts). Promotion goes through the ReleasePlan and
+ReleasePlanAdmission for `hyperfleet-internal`, added in `konflux-release-data`
+as part of HYPERFLEET-1949; releases are manual (`auto-release: "false"`)
+until the flow proves itself.
 
 The chart pins the promoted image **by digest** in
 `helm/hyperfleet-gateway/values.yaml` (`authorino.wristbandHookImage`). The
