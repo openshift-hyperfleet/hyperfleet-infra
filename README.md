@@ -121,6 +121,7 @@ Configuration precedence (highest to lowest):
 | `make install-hyperfleet` | Install all HyperFleet components |
 | `make install-gateway` | Install or update HyperFleet gateway (Gateway API resources), Authorino, and AuthConfig only |
 | `make install-api` | Install HyperFleet API only |
+| `make register-desire-store-cluster PARTITION=<dns-label> SERVICE_ACCOUNT=system:serviceaccount:<ns>:<name>` | Register a Desire Store cluster partition: one AuthConfig on its partition hostname, TokenReview-restricted to that ServiceAccount; `make unregister-desire-store-cluster PARTITION=<p>` revokes (`ALL=true` for every partition), `make list-desire-store-clusters` lists |
 | `make install-sentinels` | Install Sentinels only |
 | `make install-adapters` | Install Adapters only |
 | `make install-desire-delivery` | Install the desire delivery stack only (Redis + the applier) |
@@ -825,6 +826,22 @@ Kind image builds include the applier and the Desire Store API, so `PROJECTS_DIR
 The Desire Store API is the service that fronts the desire transport; its data plane
 answers 404 until the Postgres store backend mounts (HYPERFLEET-1671).
 `make install-desire-store` and `make uninstall-desire-store` manage its release.
+
+**Registering Desire Store clusters.** `make register-desire-store-cluster` is
+the stand-in for the Desire Store operator's bindings (HYPERFLEET-1831): one
+AuthConfig per partition, served on `<partition>.desire-store`, authenticating
+that cluster's callers with TokenReview (audience `hyperfleet-desire-store`)
+restricted to the registered ServiceAccount, and pinning the request's path
+partition to the binding's. It issues the same Wristband as the fleet
+AuthConfig (issuer, keys and audience are read from the live
+`desire-store-policy`, so re-register after a key rotation). Test a registered
+cluster with `MACHINE_SERVICE_ACCOUNT=<sa> MACHINE_TOKEN_AUDIENCE=hyperfleet-desire-store
+make mint-machine-token` and the request's Host header set to the partition
+hostname (wildcard DNS arrives with the certificate stage). Unregistering
+deletes the CR, which is revocation: requests on that hostname are denied again
+within the accepted 60-second window. The remote management-cluster flow of the
+design — their own OIDC-issued JWTs, which Hub TokenReview cannot validate — is
+the operator's to implement.
 
 `make install-desire-delivery` and `make uninstall-desire-delivery` manage only
 the `redis` and `hyperfleet-applier` releases, for example in a cluster where

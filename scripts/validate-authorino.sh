@@ -929,4 +929,38 @@ if render_gateway --set 'authorino.policy.machineIdentity=null' >/dev/null 2>&1;
     exit 1
 fi
 
+# ─── Desire Store cluster registration ────────────────────────────────────────
+# The binding shape the register script applies (the operator's, HYPERFLEET-1831,
+# until it lands). Rendered offline: the wristband block falls back to placeholders.
+binding_yaml=$(NAMESPACE=default ./scripts/desire-store-cluster.sh \
+    render p1 --service-account system:serviceaccount:default:applier 2>/dev/null)
+assert_contains "$binding_yaml" '^  name: desire-store-p1$' 'the binding is not named after its partition'
+assert_contains "$binding_yaml" 'hyperfleet.io/desire-store: "true"' 'the binding has no Desire Store shard label'
+assert_contains "$binding_yaml" 'hyperfleet.io/desire-store-partition: "p1"' 'the binding has no partition label'
+assert_contains "$binding_yaml" '- p1.desire-store' 'the binding does not serve its partition hostname'
+assert_contains "$binding_yaml" '- hyperfleet-desire-store' 'the binding does not require the dedicated TokenReview audience'
+assert_contains "$binding_yaml" 'value: system:serviceaccount:default:applier' \
+    'the binding does not restrict to the registered service account'
+assert_contains "$binding_yaml" "partitions/p1(/.*)?\$'" \
+    'the binding does not pin the path partition to the registered one'
+assert_contains "$binding_yaml" 'value: remote-applier' 'the binding sets no caller class'
+assert_contains "$binding_yaml" 'value: p1' 'the binding sets no partition claim'
+assert_contains "$binding_yaml" 'selector: auth.identity.user.username' 'the binding identity does not come from TokenReview'
+assert_contains "$binding_yaml" 'placeholder-key' 'the offline render does not stub the wristband keys'
+# The cleanup selector must never match the chart-rendered fleet AuthConfig: it
+# selects the partition label, which only the script's bindings carry.
+assert_not_contains "$second_authconfig" 'hyperfleet.io/desire-store-partition' \
+    'the fleet AuthConfig carries the partition label cleanup selects'
+# Input validation: a bad partition and a foreign-namespace SA are rejected.
+if NAMESPACE=default ./scripts/desire-store-cluster.sh \
+    render 'Bad_Partition' --service-account system:serviceaccount:default:applier >/dev/null 2>&1; then
+    echo "ERROR: a non-DNS-label partition was accepted" >&2
+    exit 1
+fi
+if NAMESPACE=default ./scripts/desire-store-cluster.sh \
+    render p1 --service-account system:serviceaccount:other-ns:applier >/dev/null 2>&1; then
+    echo "ERROR: a service account from another namespace was accepted" >&2
+    exit 1
+fi
+
 echo "OK: gateway internal TLS, Authorino, and wristband templates valid"

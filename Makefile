@@ -442,6 +442,18 @@ install-api: install-gateway ## Install HyperFleet API with its gateway prerequi
 install-desire-store: validate-helmfile-config ## Install the Desire Store API service
 	helmfile apply -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=desire-store
 
+.PHONY: register-desire-store-cluster
+register-desire-store-cluster: check-kubectl ## Register a Desire Store cluster partition (PARTITION=<dns-label> SERVICE_ACCOUNT=system:serviceaccount:<ns>:<name>)
+	@./scripts/desire-store-cluster.sh register "$(PARTITION)" --service-account "$(SERVICE_ACCOUNT)"
+
+.PHONY: unregister-desire-store-cluster
+unregister-desire-store-cluster: check-kubectl ## Unregister a Desire Store cluster partition (PARTITION=<dns-label>, or ALL=true for every partition)
+	@if [[ "$(ALL)" == "true" ]]; then ./scripts/desire-store-cluster.sh unregister --all; else ./scripts/desire-store-cluster.sh unregister "$(PARTITION)"; fi
+
+.PHONY: list-desire-store-clusters
+list-desire-store-clusters: check-kubectl ## List registered Desire Store cluster partitions
+	@./scripts/desire-store-cluster.sh list
+
 .PHONY: install-sentinels
 install-sentinels: validate-helmfile-config ## Install Hyperfleet Sentinels
 	helmfile apply -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=sentinel
