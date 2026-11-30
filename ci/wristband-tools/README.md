@@ -90,11 +90,10 @@ registered; until then builds publish to `redhat-user-workloads` but nothing
 is released.
 
 The chart pins the promoted image **by digest** in
-`helm/hyperfleet-gateway/values.yaml` (`authorino.wristbandHookImage`). Until
-the cutover change of HYPERFLEET-1761 lands, that pin still points at the
-legacy `bitnami/kubectl` image; switching it to the first promoted digest of
-this image is the follow-up to this work. Bump the pin whenever a new image is
-released.
+`helm/hyperfleet-gateway/values.yaml` (`authorino.wristbandHookImage`). The
+cutover from the legacy `bitnami/kubectl` image to the first promoted digest
+landed as the follow-up of this work (HYPERFLEET-1949). Bump the pin whenever
+a new image is released.
 
 ## Full hook behavior
 
