@@ -504,11 +504,14 @@ rendered_objects() {
 }
 
 # No policy: the AuthConfigs of this gateway come from elsewhere (an operator).
+# This is the shape the desire-store-gateway Helmfile release deploys: it fronts
+# the Desire Store API, which serves plain HTTP, so upstream TLS is off.
 second_gateway_args=(
     --set-string fullnameOverride=desire-store-gateway
-    --set-string upstream.host=desire-store-api
+    --set-string upstream.host=hyperfleet-desire-store
     --set upstream.port=8000
-    --set-json 'upstream.podSelector={"app.kubernetes.io/name":"desire-store-api","app.kubernetes.io/instance":"desire-store-api"}'
+    --set upstream.tls=false
+    --set-json 'upstream.podSelector={"app.kubernetes.io/name":"hyperfleet-desire-store","app.kubernetes.io/instance":"hyperfleet-desire-store"}'
     --set-string authorino.name=authorino-ds
     --set-string authorino.wristbandHeader=x-wristband
     --set-string authorino.authConfigLabelSelectors=hyperfleet.io/desire-store
@@ -593,9 +596,39 @@ assert_contains "$first_out" 'secretName: authorino-oidc-server-cert' 'Authorino
 assert_contains "$first_out" 'secretName: hyperfleet-api-server-cert' 'upstream serving Secret name'
 assert_contains "$second_out" 'secretName: authorino-ds-server-cert' 'second gateway: Authorino authorization Secret name'
 assert_contains "$second_out" 'secretName: authorino-ds-oidc-server-cert' 'second gateway: Authorino OIDC Secret name'
-assert_contains "$second_out" 'secretName: desire-store-api-server-cert' 'second gateway: upstream serving Secret name'
 override_out=$(render_gateway --set-string upstream.tlsSecretName=custom-upstream-cert)
 assert_contains "$override_out" 'secretName: custom-upstream-cert' 'upstream.tlsSecretName is ignored'
+
+# upstream.tls=false (an upstream that does not serve TLS, the Desire Store):
+# Envoy proxies plain HTTP, so the upstream Certificate, the upstream
+# BackendTLSPolicy and the waiter's wait on the upstream cert must all be gone,
+# while the Authorino TLS and the CA stay.
+assert_not_contains "$second_out" 'secretName: hyperfleet-desire-store-server-cert' \
+    'second gateway: the upstream serving Secret renders although upstream.tls is false'
+assert_not_contains "$second_out" 'name: desire-store-gateway-upstream$' \
+    'second gateway: the upstream BackendTLSPolicy renders although upstream.tls is false'
+assert_contains "$second_out" 'name: desire-store-gateway-authorino$' \
+    'second gateway: the Authorino BackendTLSPolicy is dropped with upstream.tls'
+assert_not_contains "$second_out" 'certificate/hyperfleet-desire-store ' \
+    'second gateway: the waiter waits on the upstream cert although upstream.tls is false'
+assert_contains "$second_out" 'certificate/desire-store-gateway-ca ' \
+    'second gateway: the waiter no longer waits on the release CA'
+first_waiter=$(rendered_document "$first_out" Job | grep -c 'certificate/hyperfleet-api ')
+[[ "$first_waiter" == 1 ]] || {
+    echo "ERROR: the general gateway waiter does not wait on the upstream cert" >&2
+    exit 1
+}
+assert_contains "$(render_gateway)" 'name: gw-hyperfleet-gateway-upstream$' \
+    'the upstream BackendTLSPolicy is missing with the default upstream.tls'
+if render_gateway --set upstream.tls=false >/dev/null 2>&1; then
+    : # valid: the toggle only drops artifacts
+else
+    echo "ERROR: upstream.tls=false was rejected" >&2
+    exit 1
+fi
+plain_out=$(render_gateway --set upstream.tls=false)
+assert_not_contains "$plain_out" 'secretName: hyperfleet-api-server-cert' \
+    'upstream.tls=false still renders the upstream serving Secret on the general shape'
 
 # The gateway renders the NetworkPolicy that admits its own Envoy pods to the pods
 # behind its upstream: the source selector is the Gateway's name and namespace, the
@@ -645,7 +678,7 @@ done
 second_netpol=$(rendered_document "$second_out" NetworkPolicy)
 assert_contains "$second_netpol" '^  name: desire-store-gateway-to-upstream$' \
     'second gateway: the NetworkPolicy is not named after its release'
-assert_contains "$second_netpol" 'app.kubernetes.io/name: desire-store-api' \
+assert_contains "$second_netpol" 'app.kubernetes.io/name: hyperfleet-desire-store' \
     'second gateway: the NetworkPolicy does not select its own upstream'
 assert_contains "$second_netpol" 'gateway.envoyproxy.io/owning-gateway-name: desire-store-gateway' \
     'second gateway: the NetworkPolicy admits the wrong Envoy pods'

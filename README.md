@@ -387,7 +387,7 @@ ext_authz port) is written into the templates. `values.yaml` has these blocks:
 | ----- | ------------ |
 | `gatewayClassName` | The shared GatewayClass the Gateway uses (default `hyperfleet`, created by `make install-envoy-gateway`) |
 | `gateway` | The Gateway `listeners` (port, protocol, optional `hostname` and `tls`). Routes and authentication attach to every listener except one marked `authenticated: false`, such as the ACME solver listener |
-| `upstream` | The backend this gateway fronts, declared in full by every release (`host`, `port`, `podSelector`): all three are required with no default, so the chart assumes nothing about its upstream. `podSelector` is what the NetworkPolicy selects. Optionally, the Secret with the upstream's serving certificate |
+| `upstream` | The backend this gateway fronts, declared in full by every release (`host`, `port`, `podSelector`): all three are required with no default, so the chart assumes nothing about its upstream. `podSelector` is what the NetworkPolicy selects. `tls` (default `true`) turns off Envoy's TLS to the upstream for a backend that does not serve TLS: no upstream Certificate or BackendTLSPolicy renders. Optionally, the Secret with the upstream's serving certificate |
 | `envoyProxy` | Replicas, resources, log level, and the Service type and annotations |
 | `monitoring.podMonitor.enabled` | Renders a PodMonitor that scrapes the proxy pods; Helmfile sets it when `OBSERVABILITY_ENABLED=true` |
 | `headers.stripOverride`, `traffic.retry` | Extra headers removed before authorization (the identity and tenant headers are always removed), and the triggers that are retried (only `GET`, `HEAD`, `PUT` and `DELETE` are, fixed in the route) |
@@ -408,12 +408,18 @@ have set it. It works for a release whose AuthConfigs come from elsewhere (`poli
 which is how the Desire Store's gateway is configured. `authorization` is rejected in
 `headers.stripOverride`, because removing it before authorization would deny every request.
 
-A second gateway, such as the Desire Store's, is a second release of the same
-chart with its own `fullnameOverride`, `upstream` (all of `host`, `port` and
-`podSelector`), `authorino.name` and `authorino.authConfigLabelSelectors`, and
-`authorino.policy: null` when its AuthConfigs come from elsewhere; `make
-validate-authorino` renders two releases side by side and fails if their objects
-collide.
+A second gateway is a second release of the same chart with its own
+`fullnameOverride`, `upstream` (all of `host`, `port` and `podSelector`, and
+`tls: false` when the backend serves plain HTTP), `authorino.name` and
+`authorino.authConfigLabelSelectors`, and `authorino.policy: null` when its
+AuthConfigs come from elsewhere; `make validate-authorino` renders two releases
+side by side and fails if their objects collide.
+
+The Desire Store gateway is deployed this way in every environment (release
+`desire-store-gateway`, values `helmfile/values/desire-store-gateway.yaml.gotmpl`):
+it fronts the Desire Store API over plain HTTP (`upstream.tls: false`, until the
+Desire Store serves TLS) and renders no AuthConfig, so its Authorino fails closed
+and denies every request until the operator's AuthConfigs land (HYPERFLEET-1831).
 
 **How gateways are deployed.** Like adapters and Sentinels: each environment lists
 its gateways in `helmfile/environments/<env>/gateway-configs.yaml.gotmpl`, and each

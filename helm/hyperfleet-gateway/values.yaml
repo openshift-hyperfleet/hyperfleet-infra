@@ -25,6 +25,12 @@ gateway:
 
 # Backend the HTTPRoute sends to; every field is required with no default.
 upstream:
+  # Whether Envoy establishes TLS to the upstream (BackendTLSPolicy against the
+  # internal CA, plus the upstream's serving Certificate). Off for an upstream
+  # that does not serve TLS yet (the Desire Store until it gains TLS): Envoy
+  # then proxies plain HTTP and neither the Certificate nor the BackendTLSPolicy
+  # renders.
+  tls: true
   # Secret holding the upstream's serving certificate. Default: "<host>-server-cert".
   # tlsSecretName: ""
   # Labels of the pods behind `host`; the NetworkPolicy admits this gateway's Envoy

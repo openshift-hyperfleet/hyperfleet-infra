@@ -12,6 +12,7 @@ are deployed directly from `main`. See [CONTRIBUTING.md](CONTRIBUTING.md#release
 ### Added
 
 - The Desire Store API is deployed as a `hyperfleet-desire-store` Helmfile release in every environment (HYPERFLEET-1829), pulling the chart from its repo via helm-git like the API. `make install-desire-store`/`uninstall-desire-store` manage it, kind image builds build it (`DESIRE_STORE_REPOSITORY`, `DESIRE_STORE_IMAGE_TAG`, `DESIRE_STORE_CHART_REF`), and `values/base-desire-store.yaml.gotmpl` supplies its required config. Its data plane answers 404 until the Postgres store backend mounts (HYPERFLEET-1671); the wristband and sweeper settings in the values are provisional until the Desire Store gateway and its operator land.
+- The Desire Store gateway is deployed as a second `hyperfleet-gateway` release (`desire-store-gateway`) in every environment (HYPERFLEET-1829): it fronts the Desire Store API, uses a dedicated Authorino (`authorino-ds`, shard `hyperfleet.io/desire-store`) and the `x-wristband` hand-off, and renders no AuthConfig — its Authorino fails closed and denies every request until the operator's AuthConfigs land (HYPERFLEET-1831). The new `upstream.tls` value (default `true`) turns off Envoy's TLS to an upstream that does not serve TLS: the upstream Certificate, the upstream BackendTLSPolicy and the waiter's wait on it do not render. The Desire Store sets it to `false` until it gains TLS serving.
 
 ### Changed
 

@@ -1,0 +1,32 @@
+# The Desire Store gateway's values (release desire-store-gateway). It fronts the
+# Desire Store API; its AuthConfigs come from the Desire Store operator
+# (HYPERFLEET-1831), so this release renders none: until they land, Authorino
+# fails closed and every request on this gateway is denied.
+fullnameOverride: desire-store-gateway
+
+gateway:
+  listeners:
+    # No hostname: the listener matches any authority on its port.
+    - name: http
+      port: 8000
+      protocol: HTTP
+
+upstream:
+  host: hyperfleet-desire-store
+  port: 8000
+  # The Desire Store serves plain HTTP until it gains TLS serving; Envoy proxies
+  # plain HTTP and the chart issues no upstream Certificate or BackendTLSPolicy.
+  tls: false
+  podSelector:
+    app.kubernetes.io/name: hyperfleet-desire-store
+    app.kubernetes.io/instance: hyperfleet-desire-store
+
+authorino:
+  # Dedicated instance, disjoint from the general gateway's: it loads only
+  # AuthConfigs labelled hyperfleet.io/desire-store.
+  name: authorino-ds
+  authConfigLabelSelectors: hyperfleet.io/desire-store
+  # The wristband, once the operator's AuthConfigs issue one, reaches the
+  # upstream in x-wristband and the caller's Authorization is deleted.
+  wristbandHeader: x-wristband
+  policy: null
