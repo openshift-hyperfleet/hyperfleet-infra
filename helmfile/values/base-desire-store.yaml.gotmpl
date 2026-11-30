@@ -1,0 +1,44 @@
+# Values for the hyperfleet-desire-store chart.
+#
+# The chart has no defaults for the image or the six required service settings
+# (see its validateValues), so this file supplies all of them. Every env lookup
+# carries an inline default because validate-fixture-entities.sh runs helmfile
+# without the env files.
+
+image:
+  registry: {{ env "REGISTRY" | default "quay.io" }}
+  repository: {{ env "DESIRE_STORE_REPOSITORY" | default "redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-desire-store" }}
+  tag: {{ env "DESIRE_STORE_IMAGE_TAG" | default "dev" }}
+  pullPolicy: {{ env "IMAGE_PULL_POLICY" | default "Always" }}
+
+{{ if eq (env "OBSERVABILITY_ENABLED" | default "false") "true" }}
+monitoring:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+  dashboard:
+    enabled: true
+{{ end }}
+
+config:
+  # The wristband claim that carries the caller's partition. The Desire Store
+  # gateway's AuthConfigs (rendered by the operator, HYPERFLEET-1831) issue it.
+  partitionClaim: hf_partition
+  # Connection pool size of the Postgres store. Nothing reads it until the
+  # store backend mounts (HYPERFLEET-1671).
+  dbMaxConcurrency: 10
+  # hf_identity of the centralized sweeper. Provisional: the sweeper's own
+  # deployment decides the real ServiceAccount name; nothing reads this until
+  # the data plane mounts.
+  sweeperIdentity: {{ printf "system:serviceaccount:%s:hyperfleet-desire-store-sweeper" .Release.Namespace | quote }}
+  wristband:
+    # The Wristbands the future Desire Store gateway's dedicated Authorino
+    # issues. Provisional values pointing at that instance's OIDC endpoint:
+    # nothing fetches the JWKS until the data plane mounts (HYPERFLEET-1671),
+    # and the desire-store-policy AuthConfig name is the operator's to fix.
+    # The CA stays the system trust store until the Desire Store gateway
+    # deploys its internal CA.
+    issuer: {{ printf "https://authorino-authorino-ds-oidc.%s.svc:8083/%s/desire-store-policy/wristband" .Release.Namespace .Release.Namespace | quote }}
+    audience: hyperfleet-desire-store
+    jwksUrl: {{ printf "https://authorino-authorino-ds-oidc.%s.svc:8083/%s/desire-store-policy/wristband/.well-known/openid-connect/certs" .Release.Namespace .Release.Namespace | quote }}

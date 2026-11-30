@@ -83,7 +83,7 @@ helm plugin install https://github.com/databus23/helm-diff --verify=false
 
 ## Sibling repos
 
-Charts for `hyperfleet-api`, `hyperfleet-sentinel`, `hyperfleet-adapter` and `hyperfleet-applier` live in their own repos and are pulled at deploy time through `helm-git`. `CHART_ORG` and the `*_CHART_REF` variables select the org and ref.
+Charts for `hyperfleet-api`, `hyperfleet-sentinel`, `hyperfleet-adapter`, `hyperfleet-applier` and `hyperfleet-desire-store` live in their own repos and are pulled at deploy time through `helm-git`. `CHART_ORG` and the `*_CHART_REF` variables select the org and ref.
 
 For kind image builds, `PROJECTS_DIR` must be the parent directory of those repos (default: `~/openshift-hyperfleet`). Set `BUILD_IMAGES=false` to skip image builds.
 

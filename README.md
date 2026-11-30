@@ -281,16 +281,19 @@ Every `e2e-<19 digits>` name in `hcm-hyperfleet` belongs to
 | `SENTINEL_REPOSITORY` | `redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-sentinel` | `hyperfleet-sentinel` | |
 | `ADAPTER_REPOSITORY` | `redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-adapter` | `hyperfleet-adapter` | |
 | `APPLIER_REPOSITORY` | `redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-applier` | `hyperfleet-applier` | |
+| `DESIRE_STORE_REPOSITORY` | `redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-desire-store` | `hyperfleet-desire-store` | |
 | `API_IMAGE_TAG` | `dev` | `local` | |
 | `SENTINEL_IMAGE_TAG` | `dev` | `local` | |
 | `ADAPTER_IMAGE_TAG` | `dev` | `local` | |
 | `APPLIER_IMAGE_TAG` | `latest` | `local` | The applier repository publishes no `dev` tag |
+| `DESIRE_STORE_IMAGE_TAG` | `dev` | `local` | |
 | `IMAGE_PULL_POLICY` | `Always` | `IfNotPresent` | |
 | `CHART_ORG` | `openshift-hyperfleet` | `openshift-hyperfleet` | GitHub org for helm-git chart repos |
 | `API_CHART_REF` | `main` | `main` | Git ref for API chart |
 | `SENTINEL_CHART_REF` | `main` | `main` | Git ref for Sentinel chart |
 | `ADAPTER_CHART_REF` | `main` | `main` | Git ref for Adapter chart |
 | `APPLIER_CHART_REF` | `main` | `main` | Git ref for the applier chart |
+| `DESIRE_STORE_CHART_REF` | `main` | `main` | Git ref for the Desire Store chart |
 | `TF_ENV` | `dev` | N/A | Selects `envs/gke/<TF_ENV>.tfvars` |
 | `RABBITMQ_URL` | N/A | `amqp://guest:guest@rabbitmq:5672` | |
 | `CLEANER_NAMESPACE` | `$(NAMESPACE)` | `$(NAMESPACE)` | Namespace to install the cleaner into |
@@ -784,9 +787,13 @@ desire store → applier. In the run namespace Helmfile deploys:
   (`helmfile/values/remote-adapter.yaml.gotmpl`). The API
   requires it for clusters like any other adapter.
 
-Kind image builds include the applier, so `PROJECTS_DIR` must contain
-`hyperfleet-applier` (or set `BUILD_IMAGES=false`). `make local-up-kind` and
+Kind image builds include the applier and the Desire Store API, so `PROJECTS_DIR` must contain
+`hyperfleet-applier` and `hyperfleet-desire-store` (or set `BUILD_IMAGES=false`). `make local-up-kind` and
 `make local-up-gcp` both end with `make health-check-desire-delivery`.
+
+The Desire Store API is the service that fronts the desire transport; its data plane
+answers 404 until the Postgres store backend mounts (HYPERFLEET-1671).
+`make install-desire-store` and `make uninstall-desire-store` manage its release.
 
 `make install-desire-delivery` and `make uninstall-desire-delivery` manage only
 the `redis` and `hyperfleet-applier` releases, for example in a cluster where

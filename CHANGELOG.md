@@ -9,6 +9,10 @@ are deployed directly from `main`. See [CONTRIBUTING.md](CONTRIBUTING.md#release
 
 ## [Unreleased]
 
+### Added
+
+- The Desire Store API is deployed as a `hyperfleet-desire-store` Helmfile release in every environment (HYPERFLEET-1829), pulling the chart from its repo via helm-git like the API. `make install-desire-store`/`uninstall-desire-store` manage it, kind image builds build it (`DESIRE_STORE_REPOSITORY`, `DESIRE_STORE_IMAGE_TAG`, `DESIRE_STORE_CHART_REF`), and `values/base-desire-store.yaml.gotmpl` supplies its required config. Its data plane answers 404 until the Postgres store backend mounts (HYPERFLEET-1671); the wristband and sweeper settings in the values are provisional until the Desire Store gateway and its operator land.
+
 ### Changed
 
 - **BREAKING:** the `hyperfleet-gateway` chart now renders Envoy Gateway and Gateway API resources (`Gateway`, `EnvoyProxy`, `HTTPRoute`, policies) instead of a hand-written Envoy Deployment, ConfigMap and Services (HYPERFLEET-1910, ADR-0036). `make install-envoy-gateway` (pinned, patched upstream manifest plus the shared `hyperfleet` GatewayClass) is a new prerequisite of `install-hyperfleet` and `install-gateway`. In-place upgrades are not supported: redeploy the environment.
