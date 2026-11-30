@@ -846,4 +846,68 @@ done
 assert_contains "$(rendered_document "$first_out" Gateway)" '^  name: gw-hyperfleet-gateway$' \
     'the Gateway is not named after the release'
 
+# ─── Rate limiting ───────────────────────────────────────────────────────────
+# Default: nothing rate-limit related renders.
+default_out=$(render_gateway)
+assert_not_contains "$default_out" '^kind: EnvoyPatchPolicy$' 'an EnvoyPatchPolicy renders without traffic.rateLimit'
+assert_not_contains "$default_out" 'responseOverride' 'a 429 response override renders without traffic.rateLimit'
+assert_not_contains "$default_out" 'rateLimit:' 'a BackendTrafficPolicy rate limit renders without traffic.rateLimit'
+
+# Both layers. beforeAuth is the EnvoyPatchPolicy (a second local rate limit
+# filter before ext_authz), afterAuth is the BackendTrafficPolicy's own local
+# limit; the two never collide because each carries its actions in its own
+# per-filter config. The headers afterAuth keys on join the pre-auth strip list.
+rl='traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"header":"host","perValue":true,"requests":50,"unit":"Minute"},{"header":"authorization","perValue":true,"requests":10,"unit":"Second"},{"missingHeader":"authorization","requests":1,"unit":"Second"}],"afterAuth":[{"header":"x-hf-caller-class","value":"remote-applier","requests":500,"unit":"Second"},{"header":"x-hf-partition","perValue":true,"requests":50,"unit":"Hour"}]}'
+rl_out=$(render_gateway --set-json "$rl")
+rl_epp=$(rendered_document "$rl_out" EnvoyPatchPolicy)
+assert_contains "$rl_epp" 'path: /default_filter_chain/filters/0/typed_config/http_filters/0' \
+    'the pre-auth filter is not inserted at the front of the HTTP filter chain'
+assert_contains "$rl_epp" 'name: envoy.filters.http.local_ratelimit/gw-hyperfleet-gateway-preauth' \
+    'the pre-auth filter is not named after its release'
+assert_contains "$rl_epp" 'path: /virtual_hosts/0/routes/4/typed_per_filter_config/envoy.filters.http.local_ratelimit~1gw-hyperfleet-gateway-preauth' \
+    'the per-route pre-auth config does not cover every route of the HTTPRoute'
+assert_contains "$rl_epp" 'remote_address: {}' 'a sourceIP rule does not use the remote address action'
+assert_contains "$rl_epp" 'descriptor_key: preauth_rule_1' 'a perValue rule has no request_headers action'
+assert_contains "$rl_epp" 'expect_match: false' 'a missingHeader rule does not invert the header match'
+assert_contains "$rl_epp" 'max_tokens: 20' 'a rule bucket does not carry the configured requests'
+assert_contains "$rl_epp" 'fill_interval: 60s' 'a rule bucket does not carry the configured unit'
+assert_contains "$rl_out" 'type: Local' 'the after-auth layer is not a local rate limit'
+assert_contains "$rl_out" 'type: Distinct' 'a perValue after-auth rule does not select Distinct'
+assert_contains "$rl_out" 'type: Exact' 'a value after-auth rule does not select Exact'
+assert_contains "$rl_out" 'shared: true' 'the after-auth rules are not shared across the route rules'
+rl_ctp=$(rendered_document "$rl_out" ClientTrafficPolicy)
+assert_contains "$rl_ctp" '- x-hf-caller-class' 'an after-auth header is not stripped from client requests'
+assert_contains "$rl_ctp" '- x-hf-partition' 'an after-auth header is not stripped from client requests'
+rl_override=$(grep -c 'HYPERFLEET-LMT-001' <<<"$rl_out")
+[[ "$rl_override" == 2 ]] || {
+    echo "ERROR: the 429 problem-type body does not render on both BackendTrafficPolicies" >&2
+    exit 1
+}
+assert_contains "$rl_out" 'Retry-After' 'the 429 response carries no Retry-After'
+assert_contains "$rl_out" '%REQ(:PATH)%' 'the 429 body has no per-request instance'
+
+# A second gateway with rate limiting draws no object name from the first.
+rl_second=$(helm template ds "$GATEWAY_CHART" --namespace default "${second_gateway_args[@]}" --set-json "$rl" 2>&1)
+assert_not_contains "$rl_second" 'gw-hyperfleet-gateway' 'the rate-limited second gateway reuses the first gateway names'
+assert_contains "$rl_second" 'name: desire-store-gateway-preauth-ratelimit' \
+    'the second gateway pre-auth rate limit is not named after its release'
+
+# The schema pins the rule grammar: exactly one selector, and a header rule
+# carries exactly one of value or perValue.
+for bad_rl in \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"header":"x","requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"x","value":"y","perValue":true,"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"x","requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":0,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":1,"unit":"Week"}]}' \
+    'traffic.rateLimit={"afterAuth":[{"sourceIP":true,"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"afterAuth":[{"header":"x-hf-caller-class","requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[]}'; do
+    if render_gateway --set-json "$bad_rl" >/dev/null 2>&1; then
+        echo "ERROR: $bad_rl was accepted" >&2
+        exit 1
+    fi
+done
+
 echo "OK: gateway internal TLS, Authorino, and wristband templates valid"

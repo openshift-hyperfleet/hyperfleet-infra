@@ -182,6 +182,68 @@
               }
             }
           }
+        },
+        "rateLimit": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "beforeAuth": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["requests", "unit"],
+                "properties": {
+                  "requests": { "type": "integer", "minimum": 1 },
+                  "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] },
+                  "sourceIP": { "const": true },
+                  "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                  "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                  "value": { "type": "string", "minLength": 1 },
+                  "perValue": { "const": true }
+                },
+                "allOf": [
+                  { "oneOf": [
+                    { "required": ["sourceIP"] },
+                    { "required": ["header"] },
+                    { "required": ["missingHeader"] }
+                  ]},
+                  { "oneOf": [
+                    { "required": ["value"] },
+                    { "required": ["perValue"] },
+                    { "not": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] } }
+                  ]},
+                  { "if": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] },
+                    "then": { "required": ["header"] } },
+                  { "if": { "required": ["header"] },
+                    "then": { "anyOf": [ { "required": ["value"] }, { "required": ["perValue"] } ] } }
+                ]
+              }
+            },
+            "afterAuth": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["requests", "unit", "header"],
+                "properties": {
+                  "requests": { "type": "integer", "minimum": 1 },
+                  "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] },
+                  "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                  "value": { "type": "string", "minLength": 1 },
+                  "perValue": { "const": true }
+                },
+                "oneOf": [
+                  { "required": ["value"] },
+                  { "required": ["perValue"] }
+                ]
+              }
+            }
+          }
         }
       }
     },

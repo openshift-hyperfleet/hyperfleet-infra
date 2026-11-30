@@ -1,6 +1,8 @@
 {{- $rules := list (dict "name" "idempotent" "retry" true) (dict "name" "default" "retry" false) }}
+{{- $rateLimit := $.Values.traffic.rateLimit }}
 # One policy per HTTPRoute rule: every rule gets the 45s request timeout, and the
 # idempotent rule (GET, HEAD, PUT, DELETE) also gets up to 3 retries of 15s each.
+# The after-auth rate limit and the 429 response override attach to both rules.
 {{- range $rules }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -27,6 +29,51 @@ spec:
       triggers:
         {{- range $.Values.traffic.retry.triggers }}
         - {{ . }}
+        {{- end }}
+  {{- end }}
+  {{- if $rateLimit }}
+  # The rate-limit response is fixed, not a value: every 429 this gateway
+  # sends (either rate limit layer) carries Retry-After and the standard's
+  # rate-limit problem type. The Envoy command operators fill the per-request
+  # fields; the limit and window are constants because no operator exposes
+  # the bucket that tripped.
+  responseOverride:
+    - match:
+        statusCodes:
+          - value: 429
+      response:
+        statusCode: 429
+        contentType: application/problem+json
+        body:
+          type: Inline
+          inline: '{"type":"https://api.hyperfleet.io/errors/rate-limit-exceeded","title":"Rate Limit Exceeded","status":429,"code":"HYPERFLEET-LMT-001","instance":"%REQ(:PATH)%","timestamp":"%START_TIME%","trace_id":"%REQ(X-REQUEST-ID)%"}'
+        header:
+          add:
+            - name: Retry-After
+              value: "1"
+  {{- end }}
+  {{- if $rateLimit.afterAuth }}
+  # The after-auth layer: this policy's local rate limit runs after ext_authz,
+  # so it can key on the headers Authorino sets (which the chart strips from
+  # client requests). shared: both route rules draw from the same bucket.
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        {{- range $rateLimit.afterAuth }}
+        - clientSelectors:
+            - headers:
+                - name: {{ .header }}
+                  {{- if .perValue }}
+                  type: Distinct
+                  {{- else }}
+                  type: Exact
+                  value: {{ .value | quote }}
+                  {{- end }}
+          limit:
+            requests: {{ .requests }}
+            unit: {{ .unit }}
+          shared: true
         {{- end }}
   {{- end }}
 {{- end }}

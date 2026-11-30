@@ -1,0 +1,143 @@
+{{- if .Values.traffic.rateLimit }}
+{{- if .Values.traffic.rateLimit.beforeAuth }}
+{{- $rules := .Values.traffic.rateLimit.beforeAuth }}
+{{- $fullname := include "hyperfleet-gateway.fullname" . }}
+{{- $filterName := printf "envoy.filters.http.local_ratelimit/%s-preauth" $fullname }}
+{{- $filterKey := $filterName | replace "/" "~1" }}
+{{- $unitToDuration := dict "Second" "1s" "Minute" "60s" "Hour" "3600s" "Day" "86400s" }}
+{{- $listenerNames := fromJsonArray (include "hyperfleet-gateway.authenticatedListeners" .) }}
+{{- $gatewayName := include "hyperfleet-gateway.gatewayName" . }}
+{{- $routeNames := list "GET" "HEAD" "PUT" "DELETE" "default" }}
+{{- /* The HTTPRoute renders one route per idempotent method plus the default
+      rule (see httproute.yaml); the route patch below must cover exactly those
+      routes, in that order. */}}
+# The before-auth rate limit layer. Envoy Gateway adds at most one local rate
+# limit filter, positioned after ext_authz, so a limit that must also count the
+# requests Authorino denies can only exist as this patch: a second local rate
+# limit filter inserted at the front of the HTTP filter chain. It depends on
+# Envoy Gateway's generated xDS layout (the listener and route names, the
+# filter chain order and the route expansion); re-verify it on every Envoy
+# Gateway version bump, like the controller patches.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyPatchPolicy
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "preauth-ratelimit") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  type: JSONPatch
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ $gatewayName }}
+  jsonPatches:
+    {{- range $listenerNames }}
+    {{- $resource := printf "%s/%s/%s" $.Release.Namespace $gatewayName . }}
+    # The filter itself: empty, like Envoy Gateway's own; the buckets live in the
+    # per-route config below. Index 0 is ahead of the ext_authz filter, which
+    # this chart always renders first. The listener's HCM sits in the default
+    # filter chain (a plain-HTTP listener has no filter-chain matches), which
+    # the live config dump confirmed.
+    - type: type.googleapis.com/envoy.config.listener.v3.Listener
+      name: {{ $resource }}
+      operation:
+        op: add
+        path: /default_filter_chain/filters/0/typed_config/http_filters/0
+        value:
+          name: {{ $filterName }}
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+            stat_prefix: preauth_local_rate_limiter
+            max_dynamic_descriptors: 1000
+    {{- end }}
+    {{- range $listenerNames }}
+    {{- $resource := printf "%s/%s/%s" $.Release.Namespace $gatewayName . }}
+    {{- range $ri, $route := $routeNames }}
+    # Per-route config for route {{ $ri }} ({{ $route }}). The actions and the
+    # descriptors live in this filter's own config, keyed by its name, so they
+    # never collide with the after-auth layer's. The default token bucket is a
+    # ceiling for requests matching no rule: every rule's action generates a
+    # descriptor for every request (remote_address always fires, the Host header
+    # is always present), so it only guards a rules gap.
+    - type: type.googleapis.com/envoy.config.route.v3.RouteConfiguration
+      name: {{ $resource }}
+      operation:
+        op: add
+        path: {{ printf "/virtual_hosts/0/routes/%d/typed_per_filter_config/%s" $ri $filterKey }}
+        value:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+          stat_prefix: preauth_local_rate_limiter
+          max_dynamic_descriptors: 1000
+          token_bucket:
+            max_tokens: 10000
+            tokens_per_fill: 10000
+            fill_interval: 1s
+          filter_enabled:
+            default_value:
+              numerator: 100
+              denominator: HUNDRED
+          filter_enforced:
+            default_value:
+              numerator: 100
+              denominator: HUNDRED
+          always_consume_default_token_bucket: false
+          rate_limits:
+            {{- range $i, $rule := $rules }}
+            - actions:
+              {{- if $rule.sourceIP }}
+                # A bucket per client IP: the action generates a descriptor keyed
+                # by the remote address, and the value-less entry below matches
+                # every address distinctly.
+                - remote_address: {}
+              {{- else if $rule.header }}
+                {{- if $rule.perValue }}
+                # A bucket per value of the header.
+                - request_headers:
+                    header_name: {{ $rule.header }}
+                    descriptor_key: {{ printf "preauth_rule_%d" $i }}
+                {{- else }}
+                # One shared bucket for requests whose header equals the value.
+                - header_value_match:
+                    descriptor_key: {{ printf "preauth_rule_%d" $i }}
+                    descriptor_value: {{ printf "preauth_rule_%d" $i }}
+                    expect_match: true
+                    headers:
+                      - name: {{ $rule.header }}
+                        string_match:
+                          exact: {{ $rule.value | quote }}
+                {{- end }}
+              {{- else }}
+                # One shared bucket for requests whose header is absent or empty:
+                # the matcher matches any non-empty value, and expect_match
+                # inverts it.
+                - header_value_match:
+                    descriptor_key: {{ printf "preauth_rule_%d" $i }}
+                    descriptor_value: {{ printf "preauth_rule_%d" $i }}
+                    expect_match: false
+                    headers:
+                      - name: {{ $rule.missingHeader }}
+                        string_match:
+                          safe_regex:
+                            regex: .+
+              {{- end }}
+            {{- end }}
+          descriptors:
+            {{- range $i, $rule := $rules }}
+            - entries:
+                {{- if $rule.sourceIP }}
+                - key: remote_address
+                {{- else if and $rule.header $rule.perValue }}
+                - key: {{ printf "preauth_rule_%d" $i }}
+                {{- else }}
+                - key: {{ printf "preauth_rule_%d" $i }}
+                  value: {{ printf "preauth_rule_%d" $i }}
+                {{- end }}
+              token_bucket:
+                max_tokens: {{ $rule.requests }}
+                tokens_per_fill: {{ $rule.requests }}
+                fill_interval: {{ get $unitToDuration $rule.unit }}
+            {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

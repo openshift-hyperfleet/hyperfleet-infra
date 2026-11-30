@@ -77,12 +77,19 @@ The headers removed from every client request before authorization runs. The
 tenant headers of both models and the two Authorino-set headers are always
 stripped, so a values override cannot leave a trusted header forgeable:
 headers.stripOverride only adds to this list. A custom authorino.wristbandHeader is
-added too: only Authorino may set it.
+added too: only Authorino may set it. The headers the after-auth rate limit keys
+on are stripped as well: they are set by Authorino, so a client must not be able
+to steer its own bucket.
 */}}
 {{- define "hyperfleet-gateway.stripHeaders" -}}
 {{- $fixed := list "x-tenant-org" "x-tenant-project" "x-tenant-tenancy-ocid" "x-tenant-compartment" "x-hyperfleet-system" "x-hyperfleet-identity" -}}
 {{- if include "hyperfleet-gateway.customWristbandHeader" . -}}
 {{- $fixed = append $fixed .Values.authorino.wristbandHeader -}}
+{{- end -}}
+{{- if .Values.traffic.rateLimit -}}
+{{- range .Values.traffic.rateLimit.afterAuth -}}
+{{- $fixed = append $fixed .header -}}
+{{- end -}}
 {{- end -}}
 {{- toJson (concat $fixed .Values.headers.stripOverride | uniq) -}}
 {{- end }}

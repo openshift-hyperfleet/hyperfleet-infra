@@ -391,6 +391,7 @@ ext_authz port) is written into the templates. `values.yaml` has these blocks:
 | `envoyProxy` | Replicas, resources, log level, and the Service type and annotations |
 | `monitoring.podMonitor.enabled` | Renders a PodMonitor that scrapes the proxy pods; Helmfile sets it when `OBSERVABILITY_ENABLED=true` |
 | `headers.stripOverride`, `traffic.retry` | Extra headers removed before authorization (the identity and tenant headers are always removed), and the triggers that are retried (only `GET`, `HEAD`, `PUT` and `DELETE` are, fixed in the route) |
+| `traffic.rateLimit` | Layered local rate limiting, `null` by default. `beforeAuth` (per source IP, per header value, or one shared bucket for a missing header) is an `EnvoyPatchPolicy`: a second local rate limit filter patched in before `ext_authz`, so its buckets also count the requests Authorino denies. `afterAuth` (per header value, `Exact` or `Distinct`) is the `BackendTrafficPolicy`'s own local limit and runs after authorization; the headers it keys on are stripped from client requests. Every 429 carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy replica |
 | `authorino` | Everything Authorino: the instance (`name`, `image`, `logLevel`, `hosts`, `authConfigLabelSelectors`, `mockIssuerCASecretName`), `wristbandHookImage` (the image of the signing-key hook Jobs, read in every state), `wristbandHeader` (the header the wristband leaves in: the default `authorization` writes `Bearer <wristband>` over the caller's credential; any other name, such as `x-wristband`, carries the raw token and the caller's `authorization` header is deleted after authorization; see below) and its `policy` |
 | `authorino.policy` | The AuthConfig this chart renders: identity providers, machine identity, tenant model and the wristband. The chart assumes nothing about the callers or the upstream: `identityProviders`, `machineIdentity.audience` (the TokenReview audience) and `wristband.audience` (what the upstream validates the wristband against) are required with no defaults, and `machineIdentity.allowedServiceAccounts` (exact names, empty denies every machine caller) must list the machine callers. `policy.wristband.tokenDuration` defaults to 300; `signingKeySecretName` is the key created on a fresh install; `signingKeys` is set only by `make rotate-wristband-key`. Set `policy: null` for a gateway whose AuthConfigs come from elsewhere: no AuthConfig and no signing-key hooks are rendered |
 
@@ -420,6 +421,21 @@ The Desire Store gateway is deployed this way in every environment (release
 it fronts the Desire Store API over plain HTTP (`upstream.tls: false`, until the
 Desire Store serves TLS) and renders no AuthConfig, so its Authorino fails closed
 and denies every request until the operator's AuthConfigs land (HYPERFLEET-1831).
+
+**Rate limiting.** `traffic.rateLimit` layers two local limits (the Desire Store
+design: limit invalid traffic before authorization, caller-class and partition
+limits after). The before-auth layer can only exist as an `EnvoyPatchPolicy` —
+Envoy Gateway adds at most one local rate limit filter, positioned after
+`ext_authz` — so the chart patches a second one in at the front of the filter
+chain. That patch depends on Envoy Gateway's generated xDS layout; `make
+install-envoy-gateway` enables the `EnvoyPatchPolicy` API on the controller, and
+every Envoy Gateway version bump must re-verify the patch (the controller
+reports `Programmed: False` when the layout changed). The after-auth layer is
+the `BackendTrafficPolicy`'s own local limit; the Desire Store gateway's rules
+key on `x-hf-caller-class` and `x-hf-partition`, which its AuthConfigs (once
+HYPERFLEET-1831 lands) set — until then those rules match nothing. Every 429
+carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy
+replica, not fleet-wide quotas.
 
 **How gateways are deployed.** Like adapters and Sentinels: each environment lists
 its gateways in `helmfile/environments/<env>/gateway-configs.yaml.gotmpl`, and each

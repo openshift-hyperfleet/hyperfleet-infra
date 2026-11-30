@@ -68,6 +68,29 @@ traffic:
       - reset
       - gateway-error
 
+  # Layered local rate limiting (the Desire Store design: limit invalid traffic
+  # before authorization, caller-class and partition limits after). null, the
+  # default, rate limits nothing. Each rule keys on exactly one thing; a request
+  # matching several rules gets the strictest limit. Buckets are per Envoy
+  # replica, not fleet-wide quotas, and every 429 carries Retry-After and the
+  # rate-limit problem type (fixed in the template, not a value).
+  rateLimit: null
+  # beforeAuth is an EnvoyPatchPolicy: a second local rate limit filter patched
+  #   in before ext_authz, so its buckets also count the requests Authorino
+  #   denies. It depends on Envoy Gateway's generated xDS layout.
+  # afterAuth is the BackendTrafficPolicy's own local rate limit, which runs
+  #   after ext_authz and keys on the headers Authorino sets; those headers are
+  #   stripped from client requests, so they cannot be forged.
+  # rateLimit:
+  #   beforeAuth:
+  #     - {sourceIP: true, requests: 20, unit: Second}                # a bucket per client IP
+  #     - {header: host, perValue: true, requests: 50, unit: Second}   # a bucket per Host value
+  #     - {header: authorization, perValue: true, requests: 10, unit: Second}
+  #     - {missingHeader: authorization, requests: 1, unit: Second}    # absent or empty: one shared bucket
+  #   afterAuth:
+  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500, unit: Second}  # shared bucket
+  #     - {header: x-hf-partition, perValue: true, requests: 50, unit: Second}  # a bucket per partition
+
 monitoring:
   podMonitor:
     enabled: false

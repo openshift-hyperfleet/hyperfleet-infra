@@ -27,6 +27,7 @@ END {
         if (l == "    extensionApis: {}") {
             print "    extensionApis:"
             print "      enableLua: true"
+            print "      enableEnvoyPatchPolicy: true"
             lua++
             continue
         }
