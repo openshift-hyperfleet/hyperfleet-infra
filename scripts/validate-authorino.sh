@@ -72,6 +72,55 @@ assert_jwt_claim_enforcement() {
         "JWT provider $provider has the wrong enforced audience"
 }
 
+# The TokenReview method caches its result per Authorization header.
+# Its TTL is positive.
+# The Authorino evaluator cache is large enough to store the entry.
+# The human JWT methods are not cached.
+assert_token_review_cache() {
+    local output=$1 method_block ttl cache_size
+    method_block=$(awk '
+        $0 == "    \"hyperfleet-components\":" { capture = 1; next }
+        capture && match($0, /^ */) && RLENGTH <= 4 { exit }
+        capture { print }
+    ' <<<"$(rendered_document "$output" AuthConfig)")
+    [[ -n "$method_block" ]] || {
+        echo "ERROR: the hyperfleet-components authentication method was not rendered" >&2
+        exit 1
+    }
+    assert_contains "$method_block" '^      cache:$' \
+        "the TokenReview method has no cache block"
+    assert_contains "$method_block" '^          selector: request.headers.authorization$' \
+        "the TokenReview cache is not keyed on the authorization header"
+    ttl=$(sed -n 's/^        ttl: \([0-9][0-9]*\)$/\1/p' <<<"$method_block")
+    [[ -n "$ttl" ]] || {
+        echo "ERROR: the TokenReview cache has no numeric ttl (Authorino's default is 60s)" >&2
+        exit 1
+    }
+    (( ttl > 0 )) || {
+        echo "ERROR: the TokenReview cache ttl must be positive, got $ttl" >&2
+        exit 1
+    }
+
+    # Authorino does not store an entry larger than 1/1024 of the cache.
+    # It logs this only at debug level.
+    # A "ServiceAccount <JWT>" key and the TokenReview result are larger than 1 KiB,
+    # the limit of the default 1 MiB cache.
+    # 8 MiB (entries up to 8 KiB) is the size verified on a GKE test stand.
+    cache_size=$(sed -n 's/^  evaluatorCacheSize: \([0-9][0-9]*\)$/\1/p' <<<"$(rendered_document "$output" Authorino)")
+    if [[ -z "$cache_size" ]] || (( cache_size < 8 )); then
+        echo "ERROR: the Authorino evaluatorCacheSize is '${cache_size}', expected at least 8 (MiB) so a TokenReview cache entry fits" >&2
+        exit 1
+    fi
+
+    for provider in human partner; do
+        assert_not_contains "$(awk -v provider="$provider" '
+            $0 == "    \"" provider "\":" { capture = 1; next }
+            capture && match($0, /^ */) && RLENGTH <= 4 { exit }
+            capture { print }
+        ' <<<"$output")" 'cache:' "the JWT provider $provider must not be cached"
+    done
+}
+
 assert_filter_order() {
     local output=$1 message=$2 first=$3 second=$4 third=${5:-}
     awk -v first="$first" -v second="$second" -v third="$third" '
@@ -340,6 +389,7 @@ echo "Validating HyperFleet gateway security templates..."
         "ext_authz does not use Authorino's gRPC port"
     assert_contains "$out" 'kubernetesTokenReview:' \
         "TokenReview missing"
+    assert_token_review_cache "$out"
     assert_contains "$out" 'kubectl wait --for=condition=Ready certificate/authorino-authorino-authorization' \
         "Authorino authorization certificate readiness wait missing"
     assert_contains "$out" 'kubectl wait --for=condition=Ready certificate/authorino-authorino-oidc' \

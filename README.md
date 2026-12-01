@@ -739,6 +739,21 @@ The `ServiceAccount` authorization scheme is intentional: it selects
 Authorino's Kubernetes TokenReview path. To verify a rejection case, request a
 token for a ServiceAccount not included in the Helmfile-derived allow-list.
 
+Authorino caches each successful TokenReview for 30 seconds. The cache key is
+the whole `Authorization` header. Each sentinel or adapter token causes about
+one TokenReview per 30 seconds on each Authorino replica. Authorino does not
+cache a rejected token. After a token is revoked, the gateway can accept it for
+up to 30 seconds.
+
+The Authorino CR sets `evaluatorCacheSize: 8` (MiB). Authorino does not store a
+cache entry larger than 1/1024 of the cache size. With the default 1 MiB, the
+limit is 1 KiB, and a ServiceAccount token entry is larger. Then Authorino
+caches nothing and logs this only at debug level.
+
+`make validate-authorino` checks the cache key, a positive TTL, and the cache
+size. `make check-gateway-e2e` checks that the
+gateway rejects a revoked token within one TTL.
+
 #### Gateway end-to-end suite
 
 `make check-gateway-e2e` is the local regression suite for the gateway

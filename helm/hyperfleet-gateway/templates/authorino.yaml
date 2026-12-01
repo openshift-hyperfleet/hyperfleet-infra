@@ -17,6 +17,12 @@ spec:
   # Reconcile only matching AuthConfigs so two Authorino instances stay disjoint.
   authConfigLabelSelectors: {{ .Values.authorino.authConfigLabelSelectors | quote }}
   {{- end }}
+  # Size in MiB of each evaluator cache (--evaluator-cache-size). The default is 1.
+  # Authorino does not store an entry larger than 1/1024 of the cache.
+  # The TokenReview entry ("ServiceAccount <JWT>" key and result) is larger than 1 KiB.
+  # With the default, Authorino caches nothing and runs a TokenReview for every machine request.
+  # 8 MiB allows entries up to 8 KiB.
+  evaluatorCacheSize: 8
   listener:
     tls:
       enabled: true
