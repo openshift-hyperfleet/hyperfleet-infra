@@ -361,8 +361,8 @@ echo "Validating HyperFleet gateway security templates..."
         'signing-key provisioner hook missing'
     assert_contains "$out" '"helm.sh/hook": "pre-install,pre-upgrade"' \
         'signing-key provisioner must run before AuthConfig creation'
-    assert_contains "$out" 'bitnami/kubectl:1.33.4-debian-12-r0@sha256:ed0b31a0508da84ee655c5c6e01bd3897fc56ad6cf69debb27fa1893a06d2246' \
-        'immutable Bitnami Debian 12 kubectl image missing'
+    assert_contains "$out" 'quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-infra-wristband-tools@sha256:0d141ea9f2aaf26e8e9570c48db2d5de1792eadfe0a59c72d4967596da71de59' \
+        'immutable Konflux-built wristband-tools image missing'
     assert_contains "$out" "openssl genrsa -traditional -out \"\${key_file}\" 3072" \
         'provisioner does not generate a 3072-bit PKCS#1 RSA key'
     assert_contains "$out" 'does not contain a 3072-bit RSA private key' \
