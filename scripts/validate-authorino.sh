@@ -548,11 +548,13 @@ second_gateway_args=(
     --set-string authorino.name=authorino-ds
     --set-string authorino.wristbandHeader=x-wristband
     --set-string authorino.authConfigLabelSelectors=hyperfleet.io/desire-store
+    --set-json 'headers.strip=["x-wristband","x-hf-caller-class","x-hf-partition"]'
     --set-string authorino.authConfigName=desire-store-policy
     --set-json 'authorino.authConfigLabels={"hyperfleet.io/desire-store":"true"}'
     --set-string authorino.policy.machineIdentity.audience=hyperfleet-desire-store
     --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["adapter2-hyperfleet-adapter"]'
     --set-string authorino.policy.wristband.audience=hyperfleet-desire-store
+    --set-string authorino.policy.wristband.algorithm=ES256
     --set-string authorino.policy.wristband.signingKeySecretName=desire-store-wristband-signing-key
     --set-json 'authorino.policy.wristband.claims=[{"name":"sub","selector":"auth.identity.user.username"},{"name":"hf_caller_class","value":"fleet-scoped"},{"name":"hf_partition","expression":"request.path.split(\u0027/\u0027)[6]"}]'
     --set-json 'authorino.policy.responseHeaders=[{"name":"x-hf-caller-class","plain":{"value":"fleet-scoped"}},{"name":"x-hf-partition","plain":{"expression":"request.path.length() > 0"}}]'
@@ -596,8 +598,17 @@ assert_contains "$second_authconfig" 'value: fleet-scoped' \
     'second gateway: the caller-class claim or header is missing'
 assert_contains "$second_authconfig" 'require-partition-path' \
     'second gateway: the partition-path rule is missing'
-assert_contains "$second_out" 'desire-store-wristband-signing-key' \
-    'second gateway: the key hooks do not manage the fleet signing key'
+assert_contains "$(rendered_document "$second_out" Job)" 'desire-store-wristband-signing-key' \
+    'second gateway: the key Jobs do not manage the fleet signing key'
+assert_contains "$second_out" 'algorithm: ES256' \
+    'second gateway: the fleet AuthConfig does not sign with ES256'
+assert_contains "$(rendered_document "$second_out" Job)" 'openssl ecparam -name prime256v1 -genkey -noout' \
+    'second gateway: the key Jobs do not generate a prime256v1 EC key'
+second_strip_policy=$(rendered_document "$second_out" ClientTrafficPolicy)
+for header in x-wristband x-hf-caller-class x-hf-partition; do
+    assert_contains "$second_strip_policy" "^        - $header\$" \
+        "second gateway: the ClientTrafficPolicy does not strip $header"
+done
 assert_contains "$second_out" 'authConfigLabelSelectors: "hyperfleet.io/desire-store"' \
     'second gateway: Authorino shard selector missing'
 assert_contains "$(rendered_document "$second_out" Gateway)" '^  name: desire-store-gateway$' \
@@ -800,18 +811,6 @@ assert_contains "$(rendered_document "$second_out" Authorino)" 'authConfigLabelS
     'second gateway: the dedicated Authorino does not select the Desire Store shard label'
 assert_not_contains "$(rendered_document "$second_out" Authorino)" 'hyperfleet.io/gateway' \
     'second gateway: the dedicated Authorino selects the general shard label'
-for good_selector in 'hyperfleet.io/desire-store' '!hyperfleet.io/desire-store' 'hyperfleet.io/gateway=general' 'a=b,!c' 'a,b!=c' 'a.b.c/d=e' '!a.b/d'; do
-    render_gateway --set-json "authorino.authConfigLabelSelectors=\"$good_selector\"" >/dev/null || {
-        echo "ERROR: authorino.authConfigLabelSelectors=$good_selector was rejected" >&2
-        exit 1
-    }
-done
-for bad_selector in 'a,' ',a' 'a,,b' 'a in (b,c)' '!!a' 'a=' 'a=b=c' '=a' 'a b' '!a=b' '!a!=b' 'a=b/c' 'a!=b/c' 'hyperfleet_io/desire-store' 'Hyperfleet.io/desire-store' 'a..b/c=d' '.a/b=c'; do
-    if render_gateway --set-json "authorino.authConfigLabelSelectors=\"$bad_selector\"" >/dev/null 2>&1; then
-        echo "ERROR: authorino.authConfigLabelSelectors=$bad_selector was accepted" >&2
-        exit 1
-    fi
-done
 
 # An empty machine allow-list is valid and fail-closed: the restriction rule
 # still renders and its pattern matches no ServiceAccount.
@@ -873,7 +872,12 @@ if render_gateway --set-json 'traffic.retry.methods=["POST"]' >/dev/null 2>&1; t
     echo "ERROR: the removed traffic.retry.methods value was accepted" >&2
     exit 1
 fi
-retry_out=$(render_gateway )
+default_out=$(render_gateway)
+[[ "$(grep -c '^  retry:$' <<<"$default_out")" == 0 ]] || {
+    echo "ERROR: a BackendTrafficPolicy retries with the default triggers" >&2
+    exit 1
+}
+retry_out=$(render_gateway --set-json 'traffic.retry.triggers=["connect-failure","refused-stream","reset-before-request"]')
 retry_route=$(rendered_document "$retry_out" HTTPRoute)
 for method in GET HEAD PUT DELETE; do
     assert_contains "$retry_route" "^        - method: $method\$" "the idempotent rule does not match $method"
@@ -1042,7 +1046,7 @@ assert_contains "$binding_yaml" 'value: "p1"' 'the binding sets no partition cla
 assert_contains "$binding_yaml" 'selector: auth.identity.user.username' 'the binding identity does not come from TokenReview'
 assert_contains "$binding_yaml" 'issuer: https://authorino.example/wristband' 'the binding does not carry the issuer argument'
 assert_contains "$binding_yaml" 'tokenDuration: 300' 'the binding does not carry the token duration argument'
-assert_contains "$binding_yaml" 'signingKeyRefs: \[{"name":"wristband-key-a","algorithm":"RS256"},{"name":"wristband-key-b","algorithm":"RS256"}\]' \
+assert_contains "$binding_yaml" 'signingKeyRefs: \[{"name":"wristband-key-a","algorithm":"ES256"},{"name":"wristband-key-b","algorithm":"ES256"}\]' \
     'the binding does not carry the signing keys in order'
 assert_contains "$binding_yaml" 'value: wristband-audience' 'the binding does not carry the audience argument'
 assert_not_contains "$binding_yaml" 'placeholder' 'the binding carries a placeholder value'

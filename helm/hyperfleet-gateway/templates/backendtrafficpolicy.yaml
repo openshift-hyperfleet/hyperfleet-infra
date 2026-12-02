@@ -20,7 +20,7 @@ spec:
   timeout:
     http:
       requestTimeout: 45s
-  {{- if .retry }}
+  {{- if and .retry $.Values.traffic.retry.triggers }}
   retry:
     numRetries: 3
     perRetry:

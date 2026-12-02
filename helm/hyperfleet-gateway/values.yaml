@@ -61,14 +61,8 @@ headers:
   strip: []
 
 traffic:
-  # Only idempotent methods are retried; POST would surface a spurious 409 and
-  # PATCH can bump the resource generation without changing anything.
   retry:
-    triggers:
-      - connect-failure
-      - refused-stream
-      - reset
-      - gateway-error
+    triggers: []
 
   # Layered local rate limiting (the Desire Store design: limit invalid traffic
   # before authorization, caller-class and partition limits after). null, the
@@ -176,8 +170,8 @@ authorino:
     #     patterns:
     #       - predicate: request.path.matches('^/api/[^/]+/partitions/[^/]+(/.*)?$')
 
-    # The signing Secret holds a PKCS#1 RSA key.pem, required by the pinned
-    # Authorino version. The first listed key signs; make rotate-wristband-key
+    # The signing Secret holds key.pem: a PKCS#1 RSA key for RS256, a SEC1 EC key
+    # (prime256v1) for ES256. The first listed key signs; make rotate-wristband-key
     # manages the list (it rotates the API gateway's key, release
     # hyperfleet-gateway).
     wristband:
@@ -186,6 +180,9 @@ authorino:
       # audience: ""
       # Wristband lifetime in seconds.
       tokenDuration: 300
+      # Signing algorithm. RS256 is what hyperfleet-api accepts, so the general
+      # gateway keeps it; the Desire Store gateway sets ES256.
+      algorithm: RS256
       # Name of the key created on a fresh install. Rotated keys get new names
       # because the name is the JWT key ID.
       signingKeySecretName: hyperfleet-wristband-signing-key

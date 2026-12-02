@@ -130,7 +130,7 @@ spec:
             signingKeyRefs:
               {{- range include "hyperfleet-gateway.wristbandSigningKeys" . | fromJsonArray }}
               - name: {{ . | quote }}
-                algorithm: RS256
+                algorithm: {{ $policy.wristband.algorithm | default "RS256" }}
               {{- end }}
             customClaims:
               aud:

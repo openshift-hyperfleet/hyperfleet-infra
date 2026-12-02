@@ -67,6 +67,8 @@ authorino:
     wristband:
       # Must match the Desire Store API's audience.
       audience: hyperfleet-desire-store
+      # The Desire Store validator's default algorithm (HYPERFLEET_WRISTBAND_ALGORITHMS).
+      algorithm: ES256
       signingKeySecretName: desire-store-wristband-signing-key
       claims:
         # TokenReview has no sub: the SA subject is both the subject and the
@@ -99,6 +101,11 @@ headers:
     - x-hf-partition
 
 traffic:
+  retry:
+    triggers:
+      - connect-failure
+      - refused-stream
+      - reset-before-request
   rateLimit:
     # The before-auth layer (an EnvoyPatchPolicy, before ext_authz): its buckets
     # also count the requests Authorino denies, so junk traffic cannot exhaust

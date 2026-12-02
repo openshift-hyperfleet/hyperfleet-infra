@@ -115,7 +115,7 @@ wristband_from_arguments() {
         [[ "$key" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || fail "--signing-key '$key' must be a Secret name (lowercase alphanumerics, dashes and dots)"
     done
     [[ "$wristband_audience" =~ ^[A-Za-z0-9._:/-]+$ ]] || fail "--audience must not be empty or contain spaces or quotes"
-    wristband_keys=$(jq -cn '$ARGS.positional | map({name: ., algorithm: "RS256"})' --args "${signing_keys[@]}")
+    wristband_keys=$(jq -cn '$ARGS.positional | map({name: ., algorithm: "ES256"})' --args "${signing_keys[@]}")
 }
 
 render_binding() {

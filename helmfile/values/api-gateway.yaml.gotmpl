@@ -44,6 +44,14 @@ headers:
     - x-tenant-tenancy-ocid
     - x-tenant-compartment
 
+traffic:
+  retry:
+    triggers:
+      - connect-failure
+      - refused-stream
+      - reset
+      - gateway-error
+
 authorino:
   authConfigLabels:
     hyperfleet.io/gateway: general

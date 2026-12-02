@@ -602,7 +602,7 @@ expect_ds_denied() {
     headers+=("$@")
     REQUEST_GATEWAY="$DS_GATEWAY_NAME" REQUEST_GATEWAY_NAME="$DS_GATEWAY_NAME" \
         REQUEST_PATH_BASE="$ds_path/partitions/${path_partition}" \
-        expect_denied_at_gateway "$name" "$scheme" "$token" '401|403|404' ${headers[@]+"${headers[@]}"}
+        expect_denied_at_gateway "$name" "$scheme" "$token" "${DS_EXPECTED:-401|403|404}" ${headers[@]+"${headers[@]}"}
 }
 
 # Mint a projected ServiceAccount token for one audience.
@@ -676,7 +676,7 @@ run_desire_store() {
     # The full forged-header check (the API echoing what it received) waits for
     # the data plane (HYPERFLEET-1671); provable now: a forged wristband, with
     # the caller-class and partition headers forged alongside it, authenticates
-    # nothing — it is stripped before authorization, not honored.
+    # nothing.
     check "a forged wristband is not a credential"
     # No partition Host: the fleet policy itself must deny the forged wristband.
     expect_ds_denied forged-wristband none "" "" "gateway-e2e-forged-${run_id}" \
@@ -690,9 +690,10 @@ run_desire_store() {
     kubectl wait --for=condition=Ready "authconfig/desire-store-${partition}" \
         --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     expect_ds_forwarded binding-own-partition ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
-    expect_ds_denied binding-other-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")" "${partition}.desire-store" "$partition"
+    DS_EXPECTED=403 expect_ds_denied binding-other-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")" "${partition}.desire-store" "$partition"
     expect_ds_denied binding-cross-partition ServiceAccount "$ds_token" "${partition}.desire-store" "other-${partition}"
-    expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '401|403|404' "Host: ${partition}.desire-store"
+    REQUEST_PATH_BASE="$ds_path/partitions/${partition}" \
+        expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '401|403' "Host: ${partition}.desire-store"
     pass
 
     check "traffic the gateway denies is rate limited before authorization, and the 429 carries Retry-After and the problem type"
@@ -828,7 +829,7 @@ assert_rotated() {
         ! kubectl get secret "$key" --namespace "$NAMESPACE" >/dev/null 2>&1 \
             || fail "replaced signing key Secret $key was not deleted"
     done
-    [[ "$(kubectl get secret --namespace "$NAMESPACE" -l hyperfleet.io/wristband-signing-key -o name)" == "secret/$after" ]] \
+    [[ "$(kubectl get secret --namespace "$NAMESPACE" -l hyperfleet.io/wristband-signing-key=hyperfleet-gateway -o name)" == "secret/$after" ]] \
         || fail "signing key Secrets other than $after remain"
 }
 
