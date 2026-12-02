@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verifies how the Makefile derives RELEASE_REF and how the chart refs consume
+# Verifies how the Makefile derives CHART_REF and how the chart refs consume
 # it. Branch detection is driven through GIT_BRANCH, so no checkout is needed.
 set -euo pipefail
 
@@ -23,7 +23,7 @@ fail() {
 # MAKEOVERRIDES. Clear all of them so each probe starts from the case's own
 # arguments.
 probe_make() {
-  env -u RELEASE_REF -u GIT_BRANCH -u HELMFILE_ENV \
+  env -u CHART_REF -u GIT_BRANCH -u HELMFILE_ENV \
     -u API_CHART_REF -u SENTINEL_CHART_REF -u ADAPTER_CHART_REF -u APPLIER_CHART_REF \
     -u MAKEFLAGS -u MAKEOVERRIDES \
     make "$@"
@@ -48,14 +48,14 @@ expect_all_refs() {
 
 expect_no_warning() {
   local description="$1" output="$2"
-  if grep -Fq "WARNING: RELEASE_REF is not set" <<<"$output"; then
+  if grep -Fq "WARNING: CHART_REF is not set" <<<"$output"; then
     fail "${description}: unexpected branch-detection warning"
   fi
 }
 
 expect_warning() {
   local description="$1" output="$2"
-  grep -Fq "WARNING: RELEASE_REF is not set" <<<"$output" ||
+  grep -Fq "WARNING: CHART_REF is not set" <<<"$output" ||
     fail "${description}: missing branch-detection warning"
 }
 
@@ -81,7 +81,7 @@ expect_no_warning "branch release-0.3" "$(resolved_refs GIT_BRANCH=release-0.3 2
 
 # Feature branches, detached HEAD, a missing git branch and release-like names
 # that are not release-X.Y fall back to main and warn.
-for branch in HYPERFLEET-814-some-work HEAD "" release-0.3.1 release-0.3-rc1; do
+for branch in HYPERFLEET-814-some-work HEAD "" release-0.3.1 release-0.3-rc1 release-.0.3; do
   refs="$(resolved_refs GIT_BRANCH="$branch" 2>/dev/null)"
   expect_all_refs "branch '${branch:-<empty>}'" main "$refs"
   expect_warning "branch '${branch:-<empty>}'" "$(resolved_refs GIT_BRANCH="$branch" 2>&1)"
@@ -107,13 +107,13 @@ for template in \
   fi
 done
 
-# An explicit RELEASE_REF wins over branch detection.
-refs="$(resolved_refs GIT_BRANCH=main RELEASE_REF=release-9.9 2>/dev/null)"
-expect_all_refs "explicit RELEASE_REF" release-9.9 "$refs"
-expect_no_warning "explicit RELEASE_REF" "$(resolved_refs GIT_BRANCH=main RELEASE_REF=release-9.9 2>&1)"
+# An explicit CHART_REF wins over branch detection.
+refs="$(resolved_refs GIT_BRANCH=main CHART_REF=release-9.9 2>/dev/null)"
+expect_all_refs "explicit CHART_REF" release-9.9 "$refs"
+expect_no_warning "explicit CHART_REF" "$(resolved_refs GIT_BRANCH=main CHART_REF=release-9.9 2>&1)"
 
-# A component *_CHART_REF still overrides the shared RELEASE_REF.
-refs="$(resolved_refs GIT_BRANCH=main RELEASE_REF=release-9.9 API_CHART_REF=release-0.1 2>/dev/null)"
+# A component *_CHART_REF still overrides the shared CHART_REF.
+refs="$(resolved_refs GIT_BRANCH=main CHART_REF=release-9.9 API_CHART_REF=release-0.1 2>/dev/null)"
 expect_ref "component override" API_CHART_REF release-0.1 "$refs"
 expect_ref "component override" SENTINEL_CHART_REF release-9.9 "$refs"
 
@@ -126,7 +126,7 @@ printf '%s\n' "$*" >>"$HELM_CALLS"
 STUB
 chmod +x "$stub_dir/helm"
 if PATH="${stub_dir}:${PATH}" HELM_CALLS="${work_dir}/helm-calls" \
-  probe_make -o check-helmfile-env install-repos RELEASE_REF=release-9.9 \
+  probe_make -o check-helmfile-env install-repos CHART_REF=release-9.9 \
   API_CHART_REF='main&ref=other' >/dev/null 2>"${work_dir}/reject.err"; then
   fail "install-repos accepted an API_CHART_REF with a query string"
 fi
@@ -136,13 +136,13 @@ if [ -s "${work_dir}/helm-calls" ]; then
   fail "helm ran before the chart ref validation"
 fi
 
-# Image tags do not follow RELEASE_REF: releases publish semver tags.
-if grep -Eq '^(API|SENTINEL|ADAPTER|APPLIER)_IMAGE_TAG \?= .*RELEASE_REF' env.gcp env.kind; then
-  fail "image tags must not be derived from RELEASE_REF"
+# Image tags do not follow CHART_REF: releases publish semver tags.
+if grep -Eq '^(API|SENTINEL|ADAPTER|APPLIER)_IMAGE_TAG \?= .*CHART_REF' env.gcp env.kind; then
+  fail "image tags must not be derived from CHART_REF"
 fi
 
 if [ "$failures" -gt 0 ]; then
-  echo "$failures RELEASE_REF check(s) failed"
+  echo "$failures CHART_REF check(s) failed"
   exit 1
 fi
-echo "RELEASE_REF checks passed"
+echo "CHART_REF checks passed"

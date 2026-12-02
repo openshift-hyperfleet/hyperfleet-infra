@@ -112,9 +112,9 @@ Configuration precedence (highest to lowest):
 2. `env.gcp` or `env.kind`
 3. Makefile defaults
 
-### Release ref detection
+### Chart ref detection
 
-`RELEASE_REF` is the git ref used by every `*_CHART_REF` that has no explicit
+`CHART_REF` is the git ref used by every `*_CHART_REF` that has no explicit
 value, so a release branch deploys the charts from the same branch without
 extra overrides. You never need to set it on a release branch; set it only to
 deploy a different ref than the branch you have checked out:
@@ -126,15 +126,15 @@ make install-hyperfleet
 # Main and master deploy main
 # Detached HEAD (CI, tag checkout) and any other branch deploy main with a warning
 # Override it explicitly, and it wins over detection:
-RELEASE_REF=release-0.2 make install-hyperfleet
+CHART_REF=release-0.2 make install-hyperfleet
 ```
 
-Detection runs only when `RELEASE_REF` is empty, and each `*_CHART_REF` can
+Detection runs only when `CHART_REF` is empty, and each `*_CHART_REF` can
 still be set individually to override the shared value. Only `release-X.Y`
 branches are auto-detected: a name such as `release-0.3.1`, a release candidate
 or a feature branch falls back to `main` with the same warning. Run
 `make print-chart-refs` to see the refs the current checkout and environment
-resolve to. `*_IMAGE_TAG` is not derived from `RELEASE_REF`: release images are
+resolve to. `*_IMAGE_TAG` is not derived from `CHART_REF`: release images are
 published from semver git tags (for example `0.3.1`), not from the branch name,
 so set the image tag explicitly when deploying a release.
 
@@ -316,12 +316,12 @@ Every `e2e-<19 digits>` name in `hcm-hyperfleet` belongs to
 | `DESIRE_STORE_IMAGE_TAG` | `dev` | `local` | |
 | `IMAGE_PULL_POLICY` | `Always` | `IfNotPresent` | |
 | `CHART_ORG` | `openshift-hyperfleet` | `openshift-hyperfleet` | GitHub org for helm-git chart repos |
-| `API_CHART_REF` | `RELEASE_REF` | `RELEASE_REF` | Git ref for API chart |
-| `SENTINEL_CHART_REF` | `RELEASE_REF` | `RELEASE_REF` | Git ref for Sentinel chart |
-| `ADAPTER_CHART_REF` | `RELEASE_REF` | `RELEASE_REF` | Git ref for Adapter chart |
-| `APPLIER_CHART_REF` | `RELEASE_REF` | `RELEASE_REF` | Git ref for the applier chart |
-| `DESIRE_STORE_CHART_REF` | `RELEASE_REF` | `RELEASE_REF` | Git ref for the Desire Store chart |
-| `RELEASE_REF` | current branch | current branch | Branch used by every `*_CHART_REF` without an explicit value — see [Release ref detection](#release-ref-detection) |
+| `API_CHART_REF` | `CHART_REF` | `CHART_REF` | Git ref for API chart |
+| `SENTINEL_CHART_REF` | `CHART_REF` | `CHART_REF` | Git ref for Sentinel chart |
+| `ADAPTER_CHART_REF` | `CHART_REF` | `CHART_REF` | Git ref for Adapter chart |
+| `APPLIER_CHART_REF` | `CHART_REF` | `CHART_REF` | Git ref for the applier chart |
+| `DESIRE_STORE_CHART_REF` | `CHART_REF` | `CHART_REF` | Git ref for the Desire Store chart |
+| `CHART_REF` | current branch | current branch | Branch used by every `*_CHART_REF` without an explicit value — see [Chart ref detection](#chart-ref-detection) |
 | `TF_ENV` | `dev` | N/A | Selects `envs/gke/<TF_ENV>.tfvars` |
 | `RABBITMQ_URL` | N/A | `amqp://guest:guest@rabbitmq:5672` | |
 | `CLEANER_NAMESPACE` | `$(NAMESPACE)` | `$(NAMESPACE)` | Namespace to install the cleaner into |
