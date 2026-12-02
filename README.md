@@ -130,10 +130,11 @@ RELEASE_REF=release-0.2 make install-hyperfleet
 ```
 
 Detection runs only when `RELEASE_REF` is empty, and each `*_CHART_REF` can
-still be set individually to override the shared value. `*_IMAGE_TAG` is not
-derived from `RELEASE_REF`: release images are published from semver git tags
-(for example `0.3.1`), not from the branch name, so set the image tag
-explicitly when deploying a release.
+still be set individually to override the shared value. Run
+`make print-chart-refs` to see the refs the current checkout and environment
+resolve to. `*_IMAGE_TAG` is not derived from `RELEASE_REF`: release images are
+published from semver git tags (for example `0.3.1`), not from the branch name,
+so set the image tag explicitly when deploying a release.
 
 ## Makefile Targets
 

@@ -424,17 +424,20 @@ endif
 
 # ==== Hyperfleet Targets ====
 # add-helm-repo: add a helm repo for a component
-# Usage: $(call add-helm-repo,<component-name>,<chart-ref>)
+# Usage: $(call add-helm-repo,<component-name>,<chart-ref-variable>)
+# The chart ref is expanded by the shell from the exported environment instead
+# of by make, so a branch name (an implicit input through RELEASE_REF) cannot
+# inject shell syntax into the command.
 define add-helm-repo
-	helm repo add hyperfleet-$(1) "git+https://github.com/$(CHART_ORG)/hyperfleet-$(1)@charts?ref=$(2)&sparse=0"
+	helm repo add hyperfleet-$(1) "git+https://github.com/$(CHART_ORG)/hyperfleet-$(1)@charts?ref=$${$(2)}&sparse=0"
 	helm repo update hyperfleet-$(1)
 endef
 
 .PHONY: install-repos
 install-repos: check-helmfile-env ## Add all hyperfleet helm repos
-	$(call add-helm-repo,api,$(API_CHART_REF))
-	$(call add-helm-repo,sentinel,$(SENTINEL_CHART_REF))
-	$(call add-helm-repo,adapter,$(ADAPTER_CHART_REF))
+	$(call add-helm-repo,api,API_CHART_REF)
+	$(call add-helm-repo,sentinel,SENTINEL_CHART_REF)
+	$(call add-helm-repo,adapter,ADAPTER_CHART_REF)
 
 .PHONY: install-hyperfleet
 install-hyperfleet: validate-helmfile-config check-hyperfleet-namespace install-authorino-operator install-cert-manager install-envoy-gateway ## Install all HyperFleet components with mandatory request-path TLS
@@ -988,6 +991,10 @@ test-namespace-cleaner: check-jq ## Run the namespace-cleaner script against stu
 .PHONY: test-release-ref
 test-release-ref: ## Verify RELEASE_REF defaulting and chart-ref precedence
 	@./scripts/test-release-ref.sh
+
+.PHONY: print-chart-refs
+print-chart-refs: ## Print the resolved component chart refs for the current environment
+	@env | grep -E '^(API|SENTINEL|ADAPTER|APPLIER)_CHART_REF=' | sort
 
 .PHONY: ci-validate
 ci-validate: validate-terraform lint-helm lint-shellcheck validate-authorino ## Ci validate: validate terraform (all stacks) + lint helm + lint shellcheck + gateway Authorino templates
