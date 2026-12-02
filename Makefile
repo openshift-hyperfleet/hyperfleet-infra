@@ -14,6 +14,31 @@ endif
 # Default to gcp
 HELMFILE_ENV ?= gcp
 
+# Release ref selects each component chart (helm-git ref) through the matching
+# *_CHART_REF variable. An explicit RELEASE_REF always wins; otherwise it is
+# inferred from the current git branch, so a release branch deploys the charts
+# from that same branch without extra overrides. Image tags are deliberately not
+# derived from it: release images are published from semver git tags, not from
+# the branch name.
+ifeq ($(strip $(RELEASE_REF)),)
+# GIT_BRANCH is overridable so tests can exercise the detection rules without
+# checking out branches.
+GIT_BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)
+ifneq ($(filter release-%,$(GIT_BRANCH)),)
+RELEASE_REF := $(GIT_BRANCH)
+else ifneq ($(filter main master,$(GIT_BRANCH)),)
+RELEASE_REF := main
+else ifeq ($(GIT_BRANCH),)
+RELEASE_REF := main
+$(warning WARNING: RELEASE_REF is not set and the current git branch could not be detected; defaulting to 'main'. Set RELEASE_REF to override.)
+else ifeq ($(GIT_BRANCH),HEAD)
+RELEASE_REF := main
+$(warning WARNING: RELEASE_REF is not set and HEAD is detached (CI or tag checkout); defaulting to 'main'. Set RELEASE_REF to override.)
+else
+RELEASE_REF := main
+$(warning WARNING: RELEASE_REF is not set and branch '$(GIT_BRANCH)' is not a release branch; defaulting to 'main'. Set RELEASE_REF to override.)
+endif
+endif
 
 ifeq ($(findstring gcp,$(HELMFILE_ENV)),)
 	-include env.kind
@@ -960,6 +985,10 @@ validate-namespace-cleaner: check-helm ## Validate namespace-cleaner Helm chart 
 test-namespace-cleaner: check-jq ## Run the namespace-cleaner script against stub kubectl and curl
 	@./scripts/test-namespace-cleaner.sh
 
+.PHONY: test-release-ref
+test-release-ref: ## Verify RELEASE_REF defaulting and chart-ref precedence
+	@./scripts/test-release-ref.sh
+
 .PHONY: ci-validate
 ci-validate: validate-terraform lint-helm lint-shellcheck validate-authorino ## Ci validate: validate terraform (all stacks) + lint helm + lint shellcheck + gateway Authorino templates
 
@@ -1046,6 +1075,7 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) validate-desire-delivery
 	$(MAKE) validate-tenant-claims
 	$(MAKE) validate-fixture-entities
+	$(MAKE) test-release-ref
 
 .PHONY: health-check-desire-delivery
 health-check-desire-delivery: check-kubectl ## Verify desire delivery components (Redis + applier)

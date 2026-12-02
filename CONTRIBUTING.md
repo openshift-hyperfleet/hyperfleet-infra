@@ -224,5 +224,6 @@ Full standard: https://github.com/openshift-hyperfleet/architecture/blob/main/hy
 No semantic versioning. Infrastructure changes deploy from `main` after review and approval via `OWNERS` (Prow enforced).
 
 - Helm charts live in component repos (`hyperfleet-api`, `hyperfleet-sentinel`, `hyperfleet-adapter`) and are pulled via helm-git at deploy time
+- Chart refs default to `RELEASE_REF`, which the Makefile infers from the current branch: `release-X.Y` on a release branch, `main` on `main`/`master`, and `main` with a warning on a detached HEAD or any other branch. Set `RELEASE_REF` only to deploy a different ref, and remember an individual `*_CHART_REF` still overrides it
 - Terraform modules are versioned through git tags
-- Image tags default to `latest` (GCP) or `local` (kind); override with `API_IMAGE_TAG`, `SENTINEL_IMAGE_TAG`, `ADAPTER_IMAGE_TAG`
+- Image tags default to `latest` (GCP) or `local` (kind); override with `API_IMAGE_TAG`, `SENTINEL_IMAGE_TAG`, `ADAPTER_IMAGE_TAG`. They are not derived from `RELEASE_REF`, because release images are published from semver git tags (for example `0.3.1`), so set the image tag explicitly when deploying a release
