@@ -121,7 +121,9 @@ authorino:
   # Restricts which AuthConfigs this instance loads, so two Authorinos stay disjoint.
   # Only key, !key, key=value and key!=value terms: Authorino treats an unparseable
   # selector as matching everything.
-  authConfigLabelSelectors: hyperfleet.io/gateway=general
+  # Required, no default: every release names the AuthConfigs it loads. It must match
+  # the release's authConfigLabels.
+  authConfigLabelSelectors: ""
   # Test-only CA for the mock issuer, mounted into Authorino's trust store.
   mockIssuerCASecretName: ""
   # Konflux-built internal image (HYPERFLEET-1949), promoted to the production

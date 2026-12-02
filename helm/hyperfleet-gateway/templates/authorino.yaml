@@ -13,10 +13,8 @@ spec:
   # Pin image; operator default may be unpublished on quay.
   image: {{ .Values.authorino.image | quote }}
   {{- end }}
-  {{- if .Values.authorino.authConfigLabelSelectors }}
   # Reconcile only matching AuthConfigs so two Authorino instances stay disjoint.
-  authConfigLabelSelectors: {{ .Values.authorino.authConfigLabelSelectors | quote }}
-  {{- end }}
+  authConfigLabelSelectors: {{ required "authorino.authConfigLabelSelectors is required: name the AuthConfigs this Authorino loads" .Values.authorino.authConfigLabelSelectors | quote }}
   # Size in MiB of each evaluator cache (--evaluator-cache-size). The default is 1.
   # Authorino does not store an entry larger than 1/1024 of the cache.
   # The TokenReview entry ("ServiceAccount <JWT>" key and result) is larger than 1 KiB.

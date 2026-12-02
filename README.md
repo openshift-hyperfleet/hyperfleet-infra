@@ -464,8 +464,8 @@ entry names the per-gateway values file (the API gateway's is
 labels match its `authorino.authConfigLabelSelectors`, so two instances in one namespace stay
 disjoint. The label on the rendered AuthConfig is the release's `authorino.authConfigLabels`
 (no default) and must match its own selector: the API gateway's carries
-`hyperfleet.io/gateway: general`, matching the default selector `hyperfleet.io/gateway=general`,
-and the Desire Store's (fleet and per-partition AuthConfigs) carries `hyperfleet.io/desire-store`. The selector may use only `key`, `!key`, `key=value` and `key!=value` terms separated
+`hyperfleet.io/gateway: api`, matching the selector `hyperfleet.io/gateway=api`,
+and the Desire Store's (fleet and per-partition AuthConfigs) carries `hyperfleet.io/desire-store`. The selector has no default: every release sets it, and the API gateway sets `hyperfleet.io/gateway=api` in its values. The selector may use only `key`, `!key`, `key=value` and `key!=value` terms separated
 by commas, and it cannot be empty: Authorino treats a selector it cannot parse as matching
 everything, so the schema rejects anything else.
 

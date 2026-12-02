@@ -26,6 +26,9 @@ metadata:
   name: {{ include "hyperfleet-gateway.authConfigName" . }}
   labels:
     {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+    {{- if not .Values.authorino.authConfigLabels }}
+    {{- fail "authorino.authConfigLabels is required: the label must match authorino.authConfigLabelSelectors, or the Authorino never loads this AuthConfig" }}
+    {{- end }}
     {{- range $key, $value := .Values.authorino.authConfigLabels }}
     {{ $key }}: {{ $value | quote }}
     {{- end }}

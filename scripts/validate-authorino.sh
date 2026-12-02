@@ -23,7 +23,8 @@ require_command helm
 # upstream selector and two identity providers, which the chart requires.
 render_gateway() {
     helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
-        --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"general"}' \
+        --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api \
+        --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' \
         --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
         --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
         --set-string authorino.policy.wristband.audience=hyperfleet-api \
@@ -555,6 +556,8 @@ assert_contains "$claims_out" 'require-org' 'an extraAuthorization rule does not
 assert_contains "$claims_out" 'auth.identity.org_id' 'an extraAuthorization rule body does not pass through'
 
 if ! hosts_out=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" \
+    --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api \
+    --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' \
     --set-string authorino.policy.machineIdentity.audience=hyperfleet-api \
     --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["clusters-hyperfleet-sentinel","nodepools-hyperfleet-sentinel","adapter1-hyperfleet-adapter","adapter2-hyperfleet-adapter","adapter3-hyperfleet-adapter"]' \
     --set-string authorino.policy.wristband.audience=hyperfleet-api \
@@ -773,7 +776,7 @@ assert_contains "$netpol" '^          port: 8000$' \
     "the NetworkPolicy does not use the upstream port"
 # Another upstream sets exactly its own labels: nothing of the API's selector may be
 # inherited. These renders do not use the API baseline, because Helm merges maps.
-netpol_out=$(helm template gw "$GATEWAY_CHART" --namespace default --set authorino.policy=null --set upstream.port=9000 \
+netpol_out=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --namespace default --set authorino.policy=null --set upstream.port=9000 \
     --set-string upstream.host=other \
     --set-json 'upstream.podSelector={"app.kubernetes.io/name":"other","app.kubernetes.io/instance":"other"}')
 netpol=$(rendered_document "$netpol_out" NetworkPolicy)
@@ -781,7 +784,7 @@ assert_contains "$netpol" '^          port: 9000$' 'the NetworkPolicy ignores up
 assert_contains "$netpol" 'app.kubernetes.io/name: other' 'the NetworkPolicy ignores upstream.podSelector'
 assert_not_contains "$netpol" 'hyperfleet-api' 'the NetworkPolicy keeps API labels for another upstream'
 assert_not_contains "$netpol" 'app.kubernetes.io/component' 'the NetworkPolicy keeps the API component label for another upstream'
-store_out=$(helm template gw "$GATEWAY_CHART" --namespace default --set authorino.policy=null --set-string upstream.host=store --set upstream.port=8000 \
+store_out=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --namespace default --set authorino.policy=null --set-string upstream.host=store --set upstream.port=8000 \
     --set-json 'upstream.podSelector={"app":"store"}')
 store_selector=$(rendered_document "$store_out" NetworkPolicy | awk '/^  podSelector:$/ { on = 1; next } /^  policyTypes:$/ { on = 0 } on')
 [[ "$(grep -c . <<<"$store_selector")" == 2 ]] || {
@@ -792,12 +795,12 @@ assert_contains "$store_selector" 'app: store' 'upstream.podSelector {app: store
 
 # The selector is required: with no value, an empty map or null the chart does not render,
 # so a NetworkPolicy can never select every pod.
-if helm template gw "$GATEWAY_CHART" --set authorino.policy=null >/dev/null 2>&1; then
+if helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --set authorino.policy=null >/dev/null 2>&1; then
     echo "ERROR: the chart rendered without upstream.podSelector" >&2
     exit 1
 fi
 for bad_selector in 'null' '{}' '{"app.kubernetes.io/name":""}' '{"app.kubernetes.io/name":1}'; do
-    if helm template gw "$GATEWAY_CHART" --set authorino.policy=null --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$bad_selector" >/dev/null 2>&1; then
+    if helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --set authorino.policy=null --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$bad_selector" >/dev/null 2>&1; then
         echo "ERROR: upstream.podSelector=$bad_selector was accepted" >&2
         exit 1
     fi
@@ -825,7 +828,7 @@ assert_contains "$(stripped_headers "$(rendered_document "$custom_out" ClientTra
 assert_not_contains "$(rendered_document "$custom_out" ClientTrafficPolicy)" '^        - authorization$' \
     'the caller authorization header is removed before authorization'
 test_wristband_lua "$(wristband_lua "$custom_out")" x-wristband
-policy_null_out=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
+policy_null_out=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
     --set authorino.policy=null --set-string authorino.wristbandHeader=x-wristband)
 assert_contains "$(rendered_document "$policy_null_out" EnvoyExtensionPolicy)" 'remove("authorization")' \
     'a release with no policy and a custom wristband header renders no hand-off'
@@ -853,10 +856,16 @@ assert_contains "$second_eep" 'replace("x-wristband", token)' 'second gateway: t
 assert_contains "$second_eep" 'remove("authorization")' 'second gateway: the caller authorization header is not deleted'
 
 general_authconfig=$(rendered_document "$(render_gateway)" AuthConfig)
-assert_contains "$general_authconfig" 'hyperfleet.io/gateway: "general"' 'the general AuthConfig has no shard label'
+assert_contains "$general_authconfig" 'hyperfleet.io/gateway: "api"' 'the general AuthConfig has no shard label'
 assert_not_contains "$general_authconfig" 'hyperfleet.io/desire-store' 'the general AuthConfig carries the Desire Store label'
-assert_contains "$(rendered_document "$(render_gateway)" Authorino)" 'authConfigLabelSelectors: "hyperfleet.io/gateway=general"' \
-    'the general Authorino does not select the general shard label'
+assert_contains "$(rendered_document "$(render_gateway)" Authorino)" 'authConfigLabelSelectors: "hyperfleet.io/gateway=api"' \
+    'the general Authorino does not select the api shard label'
+# The selector has no default: a release that does not name the AuthConfigs its
+# Authorino loads must fail to render.
+if render_gateway --set-string authorino.authConfigLabelSelectors= >/dev/null 2>&1; then
+    echo "ERROR: an empty authorino.authConfigLabelSelectors was accepted" >&2
+    exit 1
+fi
 assert_contains "$(rendered_document "$second_out" Authorino)" 'authConfigLabelSelectors: "hyperfleet.io/desire-store"' \
     'second gateway: the dedicated Authorino does not select the Desire Store shard label'
 assert_not_contains "$(rendered_document "$second_out" Authorino)" 'hyperfleet.io/gateway' \
@@ -895,7 +904,7 @@ fi
 
 # A release with no policy (AuthConfigs from an operator) still renders, and its
 # hooks read the image from authorino.wristbandHookImage, not from under the policy.
-no_policy_out=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default --set authorino.policy=null 2>&1)
+no_policy_out=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR" --namespace default --set authorino.policy=null 2>&1)
 assert_not_contains "$no_policy_out" '^kind: AuthConfig$' 'a release with policy: null renders an AuthConfig'
 assert_not_contains "$no_policy_out" 'signing-key' 'a release with policy: null renders signing-key resources'
 # The wristband lifetime is a value again: the default is 300 seconds, a release can
@@ -940,7 +949,7 @@ retry_policies=$(awk '/^---$/ { n++ } { doc[n] = doc[n] $0 "\n" } END { for (i i
 }
 
 # Nothing is stripped by default: headers.strip is exactly what is removed.
-none_out=$(helm template gw "$GATEWAY_CHART" --namespace default --set authorino.policy=null \
+none_out=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' --namespace default --set authorino.policy=null \
     --set-string upstream.host=hyperfleet-api --set upstream.port=8000 --set-json "upstream.podSelector=$API_SELECTOR")
 assert_not_contains "$(rendered_document "$none_out" ClientTrafficPolicy)" '^  headers:$' \
     'headers are stripped although headers.strip is empty'
@@ -1049,9 +1058,9 @@ done
 # A machine-only policy (no identityProviders) is valid: the fleet AuthConfig
 # uses it. A policy without machineIdentity is rejected: every gateway serves
 # machine callers, so their TokenReview allow-list must always be declared.
-machine_only=$(helm template gw "$GATEWAY_CHART" --set-string upstream.host=hyperfleet-api --set upstream.port=8000 \
+machine_only=$(helm template gw "$GATEWAY_CHART" --set-string authorino.authConfigLabelSelectors=hyperfleet.io/gateway=api --set-string upstream.host=hyperfleet-api --set upstream.port=8000 \
     --set-json "upstream.podSelector=$API_SELECTOR" --namespace default \
-    --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"general"}' \
+    --set-json 'authorino.authConfigLabels={"hyperfleet.io/gateway":"api"}' \
     --set-string authorino.policy.machineIdentity.audience=hyperfleet-desire-store \
     --set-json 'authorino.policy.machineIdentity.allowedServiceAccounts=["adapter2-hyperfleet-adapter"]' \
     --set-string authorino.policy.wristband.audience=hyperfleet-desire-store \

@@ -53,8 +53,9 @@ traffic:
       - gateway-error
 
 authorino:
+  authConfigLabelSelectors: hyperfleet.io/gateway=api
   authConfigLabels:
-    hyperfleet.io/gateway: general
+    hyperfleet.io/gateway: api
   policy:
     identityProviders:
     {{- if $mockIssuer }}
