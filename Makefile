@@ -24,7 +24,17 @@ ifeq ($(strip $(RELEASE_REF)),)
 # GIT_BRANCH is overridable so tests can exercise the detection rules without
 # checking out branches.
 GIT_BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)
-ifneq ($(filter release-%,$(GIT_BRANCH)),)
+# Validate the branch with make functions only: a branch name is untrusted
+# input, git accepts backticks, $(...), '&ref=' and other shell or URL syntax,
+# and it must never reach a shell. Only release-X.Y is auto-detected.
+strip_digits = $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1)))))))))))
+is_digits = $(and $(1),$(if $(call strip_digits,$(1)),,yes))
+RELEASE_VERSION_PARTS := $(subst ., ,$(patsubst release-%,%,$(GIT_BRANCH)))
+RELEASE_BRANCH_MATCH := $(if $(filter release-%,$(GIT_BRANCH)),$(if $(and \
+	$(call is_digits,$(word 1,$(RELEASE_VERSION_PARTS))), \
+	$(call is_digits,$(word 2,$(RELEASE_VERSION_PARTS))), \
+	$(if $(word 3,$(RELEASE_VERSION_PARTS)),,yes)),yes,),)
+ifneq ($(RELEASE_BRANCH_MATCH),)
 RELEASE_REF := $(GIT_BRANCH)
 else ifneq ($(filter main master,$(GIT_BRANCH)),)
 RELEASE_REF := main
@@ -36,7 +46,7 @@ RELEASE_REF := main
 $(warning WARNING: RELEASE_REF is not set and HEAD is detached (CI or tag checkout); defaulting to 'main'. Set RELEASE_REF to override.)
 else
 RELEASE_REF := main
-$(warning WARNING: RELEASE_REF is not set and branch '$(GIT_BRANCH)' is not a release branch; defaulting to 'main'. Set RELEASE_REF to override.)
+$(warning WARNING: RELEASE_REF is not set and branch '$(GIT_BRANCH)' is not a release-X.Y branch; defaulting to 'main'. Set RELEASE_REF to override.)
 endif
 endif
 
@@ -427,8 +437,14 @@ endif
 # Usage: $(call add-helm-repo,<component-name>,<chart-ref-variable>)
 # The chart ref is expanded by the shell from the exported environment instead
 # of by make, so a branch name (an implicit input through RELEASE_REF) cannot
-# inject shell syntax into the command.
+# inject shell syntax into the command. The value is also restricted to the
+# characters a git ref needs, because helm-git parses the query string: a ref
+# containing '&ref=' would silently change the fetched revision.
 define add-helm-repo
+	@case "$${$(2)}" in \
+		""|*[!A-Za-z0-9._/-]*) \
+			echo "ERROR: $(2) must be a git ref using only letters, digits, '.', '_', '/' and '-': '$${$(2)}'" >&2; exit 1 ;; \
+	esac
 	helm repo add hyperfleet-$(1) "git+https://github.com/$(CHART_ORG)/hyperfleet-$(1)@charts?ref=$${$(2)}&sparse=0"
 	helm repo update hyperfleet-$(1)
 endef
