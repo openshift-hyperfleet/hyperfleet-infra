@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Register and unregister Desire Store clusters: one AuthConfig per partition,
-# the stand-in for the Desire Store operator's bindings (HYPERFLEET-1831) until
+# the stand-in for the operator's bindings (HYPERFLEET-1831) until
 # it lands. Deleting a partition's AuthConfig is revocation: requests on its
 # hostname are denied again within the accepted 60-second window.
 #

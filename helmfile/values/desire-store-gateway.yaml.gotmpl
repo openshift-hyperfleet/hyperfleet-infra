@@ -1,6 +1,6 @@
 # The Desire Store gateway's values (release desire-store-gateway). It fronts the
 # Desire Store API. This release renders only the fleet-scoped AuthConfig;
-# per-partition AuthConfigs come from the Desire Store operator
+# per-partition AuthConfigs come from the operator
 # (HYPERFLEET-1831, scripts/desire-store-cluster.sh until then). Authorino
 # fails closed, so a hostname without a registered AuthConfig is denied.
 fullnameOverride: desire-store-gateway

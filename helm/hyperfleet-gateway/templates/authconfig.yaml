@@ -50,6 +50,15 @@ spec:
       kubernetesTokenReview:
         audiences:
           - {{ $policy.machineIdentity.audience | quote }}
+      # Cache each successful TokenReview per Authorization header.
+      # Authorino does not cache a rejected token.
+      # The TTL is how long the gateway can accept a revoked token.
+      # The entry fits in the cache only with evaluatorCacheSize in authorino.yaml.
+      # validate-authorino checks the key, the TTL and the cache size.
+      cache:
+        key:
+          selector: request.headers.authorization
+        ttl: 30
       credentials:
         authorizationHeader:
           prefix: ServiceAccount

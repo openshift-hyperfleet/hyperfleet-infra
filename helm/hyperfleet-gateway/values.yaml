@@ -124,7 +124,9 @@ authorino:
   authConfigLabelSelectors: hyperfleet.io/gateway=general
   # Test-only CA for the mock issuer, mounted into Authorino's trust store.
   mockIssuerCASecretName: ""
-  wristbandHookImage: bitnami/kubectl:1.33.4-debian-12-r0@sha256:ed0b31a0508da84ee655c5c6e01bd3897fc56ad6cf69debb27fa1893a06d2246
+  # Konflux-built internal image (HYPERFLEET-1949), promoted to the production
+  # registry; replaces the legacy Bitnami kubectl pin.
+  wristbandHookImage: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-infra-wristband-tools@sha256:0d141ea9f2aaf26e8e9570c48db2d5de1792eadfe0a59c72d4967596da71de59
   # The header the wristband leaves in. The default writes "Bearer <wristband>"
   # over the caller's credential; any other name carries the raw token, deletes the
   # caller's `authorization` after it. List it in headers.strip.

@@ -5,7 +5,7 @@
 #
 # This rotates the API gateway's key (release hyperfleet-gateway). The Desire
 # Store gateway's fleet key is chart-managed too, but rotating it is the
-# Desire Store operator's job (HYPERFLEET-1831): the register script
+# operator's job (HYPERFLEET-1831): the register script
 # snapshots the fleet key list, so a rotation there needs re-registration.
 # The AuthConfig and the Authorino instance are looked up by the
 # release's instance label, and the helmfile sync is scoped to that one

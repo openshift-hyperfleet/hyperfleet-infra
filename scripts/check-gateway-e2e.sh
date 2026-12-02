@@ -332,7 +332,7 @@ cleanup_resources() {
     cleanup_current_cluster || { error "failed to clean the suite-owned Cluster"; rc=1; }
     kubectl delete pod --namespace "$NAMESPACE" -l "$pod_labels" \
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
-    kubectl delete authconfig --namespace "$NAMESPACE" -l hyperfleet.io/gateway-e2e-run="${run_id}" \
+    kubectl delete authconfig,secret,serviceaccount --namespace "$NAMESPACE" -l hyperfleet.io/gateway-e2e-run="${run_id}" \
         --ignore-not-found --wait=false >/dev/null 2>&1 || rc=1
     # Only this run's partition. --all would also revoke partitions that
     # developers registered by hand in the same namespace.
@@ -626,7 +626,7 @@ fleet_allow_listed_sa() {
 }
 
 run_desire_store() {
-    local ds_sa ds_sa_name ds_token api_token sentinel_sa sentinel_token partition other_sa response
+    local ds_sa ds_sa_name ds_token api_token sentinel_sa sentinel_token partition nonallowlisted_sa nonallowlisted_token response
     kubectl wait --for=condition=Programmed "gateway/${DS_GATEWAY_NAME}" --namespace "$NAMESPACE" \
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     kubectl wait --for=condition=Available deployment --namespace "$NAMESPACE" \
@@ -636,6 +636,13 @@ run_desire_store() {
         --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     kubectl wait --for=condition=Ready authconfig/desire-store-policy \
         --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
+
+    # A ServiceAccount this run creates, so it is never on the fleet allow-list.
+    nonallowlisted_sa="gateway-e2e-unlisted-${run_id}"
+    kubectl create serviceaccount "$nonallowlisted_sa" --namespace "$NAMESPACE" >/dev/null
+    kubectl label serviceaccount "$nonallowlisted_sa" --namespace "$NAMESPACE" "hyperfleet.io/gateway-e2e-run=${run_id}" >/dev/null
+    nonallowlisted_token=$(mint_sa_token "$nonallowlisted_sa" "$DS_AUDIENCE") \
+        || fail "could not mint a token for $nonallowlisted_sa"
 
     ds_sa=$(fleet_allow_listed_sa) || fail "could not read the fleet AuthConfig's allow-list"
     [[ -n "$ds_sa" ]] || fail "the fleet AuthConfig allow-lists no service account; is the Desire Store gateway deployed?"
@@ -661,10 +668,7 @@ run_desire_store() {
     expect_ds_forwarded fleet-token ServiceAccount "$ds_token"
     expect_ds_denied fleet-no-credential none ""
     expect_ds_denied fleet-wrong-audience ServiceAccount "$api_token"
-    other_sa=$(kubectl get serviceaccount --namespace "$NAMESPACE" \
-        -l app.kubernetes.io/name=hyperfleet-adapter -o name | grep -v "${ds_sa_name}" | head -n 1 | cut -d/ -f2)
-    [[ -n "$other_sa" ]] || fail "no other adapter service account found in $NAMESPACE"
-    expect_ds_denied fleet-unlisted-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")"
+    expect_ds_denied fleet-unlisted-service-account ServiceAccount "$nonallowlisted_token"
     # The malformed-path case needs a path outside /partitions/, which the
     # DS helpers never build (they put the unique segment in the partition
     # position so the fleet policy's shape rule accepts it).
@@ -690,10 +694,10 @@ run_desire_store() {
     kubectl wait --for=condition=Ready "authconfig/desire-store-${partition}" \
         --namespace "$NAMESPACE" --timeout="${GATEWAY_E2E_TIMEOUT}s" >/dev/null
     expect_ds_forwarded binding-own-partition ServiceAccount "$ds_token" "${partition}.desire-store" "$partition"
-    DS_EXPECTED=403 expect_ds_denied binding-other-service-account ServiceAccount "$(mint_sa_token "$other_sa" "$DS_AUDIENCE")" "${partition}.desire-store" "$partition"
+    DS_EXPECTED=403 expect_ds_denied binding-other-service-account ServiceAccount "$nonallowlisted_token" "${partition}.desire-store" "$partition"
     expect_ds_denied binding-cross-partition ServiceAccount "$ds_token" "${partition}.desire-store" "other-${partition}"
     REQUEST_PATH_BASE="$ds_path/partitions/${partition}" \
-        expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '401|403' "Host: ${partition}.desire-store"
+        expect_denied_at_gateway binding-on-general-gateway ServiceAccount "$ds_token" '404' "Host: ${partition}.desire-store"
     pass
 
     check "traffic the gateway denies is rate limited before authorization, and the 429 carries Retry-After and the problem type"
@@ -780,6 +784,64 @@ printf "gateway=%s store_exit=%s store=%s\n" "$gateway" "$store_exit" "$store"
     pass
 }
 
+# Authorino caches a successful TokenReview per Authorization header for the cache TTL
+# of the hyperfleet-components method. The check binds a token to a Secret.
+# Deleting the Secret revokes the token.
+# The next request must still pass: this shows that the cache stores entries.
+# A request sent one TTL after the revocation must be rejected.
+# Each Authorino replica has its own cache, so the check needs exactly one replica.
+run_machine_token_cache() {
+    local ttl replicas service_account secret token response status stored revoked sent
+    check "a revoked machine token is served from the TokenReview cache, then rejected within one cache ttl" \
+        "Rejected at once means the TokenReview result was not cached. Check evaluatorCacheSize on the Authorino CR. At debug level, Authorino logs 'unable to store data in the cache'."
+    ttl=$(kubectl get authconfig hyperfleet-tenant-policy --namespace "$NAMESPACE" -o json \
+        | jq -er '.spec.authentication["hyperfleet-components"].cache.ttl | select(type == "number" and . > 0)') \
+        || fail "the live AuthConfig has no positive TokenReview cache ttl"
+    # Count the ready Authorino pods behind the Service the suite already reads.
+    replicas=$(kubectl get endpoints authorino-authorino-oidc --namespace "$NAMESPACE" -o json \
+        | jq '[.subsets[]?.addresses[]?] | length') \
+        || fail "could not read the Authorino endpoints"
+    [[ "$replicas" == "1" ]] \
+        || fail "the cache check needs one Authorino replica, found '${replicas}': each replica has its own cache"
+    # Helmfile puts every sentinel ServiceAccount on the gateway allow-list.
+    service_account=$(kubectl get deployment --namespace "$NAMESPACE" -l app.kubernetes.io/name=hyperfleet-sentinel \
+        -o jsonpath='{.items[0].spec.template.spec.serviceAccountName}')
+    [[ -n "$service_account" ]] || fail "no sentinel ServiceAccount found"
+    secret="hf-gateway-e2e-revoke-${run_id}"
+    # Create the Secret with its label in one call, so cleanup always finds it.
+    kubectl create secret generic "$secret" --namespace "$NAMESPACE" --dry-run=client -o yaml \
+        | kubectl label --local -f - hyperfleet.io/gateway-e2e-run="${run_id}" -o yaml \
+        | kubectl create -f - >/dev/null
+    token=$(kubectl create token "$service_account" --namespace "$NAMESPACE" --audience=hyperfleet-api \
+        --bound-object-kind Secret --bound-object-name "$secret")
+    response=$(api_request GET "${api_path}/clusters" ServiceAccount "$token")
+    require_status "$response" 200 "machine token before the revocation"
+    stored=$SECONDS
+    kubectl delete secret "$secret" --namespace "$NAMESPACE" --wait=true >/dev/null
+    revoked=$SECONDS
+    response=$(api_request GET "${api_path}/clusters" ServiceAccount "$token")
+    status=$(response_status "$response")
+    if [[ "$status" == "401" ]] && (( SECONDS - stored > ttl )); then
+        fail "the revocation took $((SECONDS - stored))s, longer than the cache ttl ${ttl}s, so the cache entry expired before the check"
+    fi
+    require_status "$response" 200 "revoked machine token inside the cache ttl"
+    # SECONDS counts whole seconds. The cached entry was stored before the revocation.
+    # A request sent at revoked + ttl + 1 or later comes after that entry expired.
+    while true; do
+        sent=$SECONDS
+        response=$(api_request GET "${api_path}/clusters" ServiceAccount "$token")
+        status=$(response_status "$response")
+        case "$status" in
+            401) break ;;
+            200) (( sent - revoked <= ttl )) \
+                || fail "revoked machine token still accepted $((sent - revoked))s after the revocation, cache ttl ${ttl}s" ;;
+            *) fail "revoked machine token returned HTTP $status, expected 200 or 401" ;;
+        esac
+        sleep 1
+    done
+    pass
+}
+
 run_full() {
     [[ "$TENANT_MODEL" == "onprem" ]] || fail "full must start with TENANT_MODEL=onprem"
     local onprem_subject="hf-gateway-e2e-old-${run_id}@example.com"
@@ -788,6 +850,7 @@ run_full() {
     run_network_policy_probe
     run_current_model
     run_desire_store
+    run_machine_token_cache
 
     # The mock issuer serves both models, so on-prem tokens are minted after
     # the switch with the claims the on-prem pass just accepted. No token has
