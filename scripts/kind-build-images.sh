@@ -11,6 +11,7 @@ APP_VERSION="${APP_VERSION:-"0.0.0-dev"}"
 : "${ADAPTER_IMAGE_TAG:?ADAPTER_IMAGE_TAG must be set and non-empty}"
 : "${KIND_CLUSTER_NAME:?KIND_CLUSTER_NAME must be set and non-empty}"
 : "${APPLIER_IMAGE_TAG:?APPLIER_IMAGE_TAG must be set and non-empty}"
+: "${DESIRE_STORE_IMAGE_TAG:?DESIRE_STORE_IMAGE_TAG must be set and non-empty}"
 
 
 detect_platform() {
@@ -38,7 +39,7 @@ if [[ -z "${CONTAINER_TOOL}" ]]; then
 fi
 
 REPO_PREFIX="hyperfleet-"
-COMPONENTS=(api sentinel adapter applier)
+COMPONENTS=(api sentinel adapter applier desire-store)
 
 component_repo() {
     echo "${REPO_PREFIX}${1}"
@@ -46,7 +47,8 @@ component_repo() {
 
 component_image_tag() {
     local tag_var
-    tag_var="$(echo "${1}" | tr '[:lower:]' '[:upper:]')_IMAGE_TAG"
+    # Dashes are not valid in variable names: desire-store -> DESIRE_STORE_IMAGE_TAG.
+    tag_var="$(echo "${1}" | tr '[:lower:]-' '[:upper:]_')_IMAGE_TAG"
     echo "${!tag_var:-local}"
 }
 

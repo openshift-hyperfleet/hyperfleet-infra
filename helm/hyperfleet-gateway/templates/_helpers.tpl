@@ -73,18 +73,13 @@ pods by it, so it is not a value.
 {{- end }}
 
 {{/*
-The headers removed from every client request before authorization runs. The
-tenant headers of both models and the two Authorino-set headers are always
-stripped, so a values override cannot leave a trusted header forgeable:
-headers.stripOverride only adds to this list. A custom authorino.wristbandHeader is
-added too: only Authorino may set it.
+The headers removed from every client request before authorization runs: exactly
+headers.strip, nothing is added. A release lists the headers its Authorino sets
+(identity, tenant, a custom authorino.wristbandHeader, the headers the after-auth
+rate limit keys on), so a client cannot forge them.
 */}}
 {{- define "hyperfleet-gateway.stripHeaders" -}}
-{{- $fixed := list "x-tenant-org" "x-tenant-project" "x-tenant-tenancy-ocid" "x-tenant-compartment" "x-hyperfleet-system" "x-hyperfleet-identity" -}}
-{{- if include "hyperfleet-gateway.customWristbandHeader" . -}}
-{{- $fixed = append $fixed .Values.authorino.wristbandHeader -}}
-{{- end -}}
-{{- toJson (concat $fixed .Values.headers.stripOverride | uniq) -}}
+{{- toJson .Values.headers.strip -}}
 {{- end }}
 
 {{/*
@@ -137,11 +132,12 @@ listener except one marked `authenticated: false`.
 {{- end }}
 
 {{/*
-Name of the AuthConfig this chart renders. The API's Helmfile values build its
-wristband issuer URL from it, so it is not configurable.
+Name of the AuthConfig this chart renders. The API gateway's Helmfile values
+build their wristband issuer URL from the default, so a release that changes
+it must know what its upstream validates.
 */}}
 {{- define "hyperfleet-gateway.authConfigName" -}}
-hyperfleet-tenant-policy
+{{- .Values.authorino.authConfigName -}}
 {{- end }}
 
 {{/*
@@ -150,8 +146,8 @@ templates in reverse alphabetical order, so every template that reads the policy
 must include this before it does.
 */}}
 {{- define "hyperfleet-gateway.validate" -}}
-{{- if has "authorization" .Values.headers.stripOverride -}}
-{{- fail "headers.stripOverride must not contain authorization: it is removed before authorization, so Authorino would never see the caller's credential and every request would be denied; use authorino.wristbandHeader to remove it after authorization" -}}
+{{- if has "authorization" .Values.headers.strip -}}
+{{- fail "headers.strip must not contain authorization: it is removed before authorization, so Authorino would never see the caller's credential and every request would be denied; use authorino.wristbandHeader to remove it after authorization" -}}
 {{- end -}}
 {{- end }}
 

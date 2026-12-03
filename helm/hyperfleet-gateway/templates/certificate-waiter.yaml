@@ -1,4 +1,8 @@
-{{- $certificateNames := list .Values.upstream.host (printf "%s-ca" (include "hyperfleet-gateway.fullname" .)) }}
+{{- $certificateNames := list }}
+{{- if .Values.upstream.tls }}
+{{- $certificateNames = append $certificateNames .Values.upstream.host }}
+{{- end }}
+{{- $certificateNames = append $certificateNames (printf "%s-ca" (include "hyperfleet-gateway.fullname" .)) }}
 {{- $certificateNames = append $certificateNames (printf "%s-authorino-authorization" (include "hyperfleet-gateway.authorinoName" .)) }}
 {{- $certificateNames = append $certificateNames (printf "%s-authorino-oidc" (include "hyperfleet-gateway.authorinoName" .)) }}
 {{- $waiterName := printf "%s-certificate-waiter" (include "hyperfleet-gateway.fullname" .) }}

@@ -1,6 +1,8 @@
 {{- $rules := list (dict "name" "idempotent" "retry" true) (dict "name" "default" "retry" false) }}
+{{- $rateLimit := $.Values.traffic.rateLimit }}
 # One policy per HTTPRoute rule: every rule gets the 45s request timeout, and the
 # idempotent rule (GET, HEAD, PUT, DELETE) also gets up to 3 retries of 15s each.
+# The after-auth rate limit and the 429 response override attach to both rules.
 {{- range $rules }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -18,7 +20,7 @@ spec:
   timeout:
     http:
       requestTimeout: 45s
-  {{- if .retry }}
+  {{- if and .retry $.Values.traffic.retry.triggers }}
   retry:
     numRetries: 3
     perRetry:
@@ -27,6 +29,52 @@ spec:
       triggers:
         {{- range $.Values.traffic.retry.triggers }}
         - {{ . }}
+        {{- end }}
+  {{- end }}
+  {{- if $rateLimit }}
+  # The rate-limit response is fixed, not a value: every 429 Envoy generates
+  # here (either rate limit layer) carries Retry-After and the standard's
+  # rate-limit problem type. source: Local keeps the override off the upstream's
+  # own responses, so an upstream 429 passes through with its body and
+  # Retry-After (without it Envoy Gateway applies source: All, v1.8.0 or later). The Envoy command operators fill the per-request
+  # fields. Every limit is per second and its bucket refills each second, so a
+  # constant Retry-After of 1 is an upper bound on the wait, not a promise: the
+  # refilled tokens may go to other callers or to another replica's bucket, and
+  # no operator exposes the bucket that tripped.
+  responseOverride:
+    - source: Local
+      match:
+        statusCodes:
+          - value: 429
+      response:
+        statusCode: 429
+        contentType: application/problem+json
+        body:
+          type: Inline
+          inline: '{"type":"https://api.hyperfleet.io/errors/rate-limit-exceeded","title":"Rate Limit Exceeded","status":429,"code":"HYPERFLEET-LMT-001","instance":"%REQ(:PATH)%","timestamp":"%START_TIME%","trace_id":"%REQ(X-REQUEST-ID)%"}'
+        header:
+          add:
+            - name: Retry-After
+              value: "1"
+  {{- end }}
+  {{- if $rateLimit.afterAuth }}
+  rateLimit:
+    type: Local
+    local:
+      rules:
+        {{- range $rateLimit.afterAuth }}
+        - clientSelectors:
+            - headers:
+                - name: {{ .header }}
+                  {{- if .perValue }}
+                  type: Distinct
+                  {{- else }}
+                  type: Exact
+                  value: {{ .value | quote }}
+                  {{- end }}
+          limit:
+            requests: {{ .requests }}
+            unit: Second
         {{- end }}
   {{- end }}
 {{- end }}

@@ -438,6 +438,22 @@ rotate-wristband-key: validate-helmfile-config check-jq ## Rotate the API gatewa
 install-api: install-gateway ## Install HyperFleet API with its gateway prerequisite
 	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api apply
 
+.PHONY: install-desire-store
+install-desire-store: validate-helmfile-config ## Install the Desire Store API service
+	helmfile apply -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=desire-store
+
+.PHONY: register-desire-store-cluster
+register-desire-store-cluster: check-kubectl ## Register a Desire Store cluster partition (PARTITION=<dns-label> SERVICE_ACCOUNT=system:serviceaccount:<ns>:<name>)
+	@./scripts/desire-store-cluster.sh register "$(PARTITION)" --service-account "$(SERVICE_ACCOUNT)"
+
+.PHONY: unregister-desire-store-cluster
+unregister-desire-store-cluster: check-kubectl ## Unregister a Desire Store cluster partition (PARTITION=<dns-label>, or ALL=true for every partition)
+	@if [ "$(ALL)" = "true" ]; then ./scripts/desire-store-cluster.sh unregister --all; else ./scripts/desire-store-cluster.sh unregister "$(PARTITION)"; fi
+
+.PHONY: list-desire-store-clusters
+list-desire-store-clusters: check-kubectl ## List registered Desire Store cluster partitions
+	@./scripts/desire-store-cluster.sh list
+
 .PHONY: install-sentinels
 install-sentinels: validate-helmfile-config ## Install Hyperfleet Sentinels
 	helmfile apply -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=sentinel
@@ -457,6 +473,10 @@ uninstall-hyperfleet: check-kubectl-context ## Uninstall all HyperFleet componen
 .PHONY: uninstall-api
 uninstall-api: check-kubectl-context ## Uninstall Hyperfleet API
 	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api destroy
+
+.PHONY: uninstall-desire-store
+uninstall-desire-store: check-kubectl-context ## Uninstall the Desire Store API service
+	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=desire-store destroy
 
 .PHONY: uninstall-sentinels
 uninstall-sentinels: check-kubectl-context ## Uninstall Hyperfleet Sentinels
@@ -868,7 +888,7 @@ lint-shellcheck: ## Validate shell scripts with shellcheck
 		echo "WARN: shellcheck not installed, skipping"; \
 	fi
 .PHONY: validate-authorino
-validate-authorino: check-helm ## Validate internal TLS and the gateway templates
+validate-authorino: check-helm check-helmfile ## Validate internal TLS, the gateway templates and the tenant models
 	@./scripts/validate-authorino.sh
 
 .PHONY: validate-network-policies

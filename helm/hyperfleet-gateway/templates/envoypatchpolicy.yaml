@@ -1,0 +1,124 @@
+{{- if .Values.traffic.rateLimit }}
+{{- if .Values.traffic.rateLimit.beforeAuth }}
+{{- $rules := .Values.traffic.rateLimit.beforeAuth }}
+{{- /* Every sourceIP rule renders the same wildcard descriptor (the remote_address
+      action has a fixed key), and Envoy rejects two identical descriptors, so the
+      listener would not be created. One rule per gateway is also all that makes
+      sense: a request matching several rules gets the strictest limit. */}}
+{{- $sourceIPRules := 0 }}
+{{- range $rules }}{{ if .sourceIP }}{{ $sourceIPRules = add1 $sourceIPRules }}{{ end }}{{ end }}
+{{- if gt $sourceIPRules 1 }}
+{{- fail "traffic.rateLimit.beforeAuth accepts at most one sourceIP rule: every sourceIP rule renders the same Envoy descriptor, which Envoy rejects" }}
+{{- end }}
+{{- $fullname := include "hyperfleet-gateway.fullname" . }}
+{{- $filterName := printf "envoy.filters.http.local_ratelimit/%s-preauth" $fullname }}
+{{- $gatewayName := include "hyperfleet-gateway.gatewayName" . }}
+# The before-auth rate limit layer. Envoy Gateway adds at most one local rate
+# limit filter, positioned after ext_authz, so a limit that must also count the
+# requests Authorino denies can only exist as this patch: a second local rate
+# limit filter inserted at the front of the HTTP filter chain. It depends on
+# Envoy Gateway's generated xDS layout (the listener name, the
+# filter chain layout); re-verify it on every Envoy Gateway version bump, like
+# the controller patches. The whole config lives in the listener-level filter,
+# so every route shares one set of buckets.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyPatchPolicy
+metadata:
+  name: {{ include "hyperfleet-gateway.suffixedName" (dict "root" . "suffix" "preauth-ratelimit") }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+spec:
+  type: JSONPatch
+  targetRef:
+    group: gateway.networking.k8s.io
+    kind: Gateway
+    name: {{ $gatewayName }}
+  jsonPatches:
+    {{- range .Values.gateway.listeners }}
+    {{- if ne (toString .authenticated) "false" }}
+    {{- $resource := printf "%s/%s/%s" $.Release.Namespace $gatewayName .name }}
+    # The filter and its whole config, at the front of the HTTP filter chain,
+    # ahead of the ext_authz filter, which this chart always renders first. A
+    # plain-HTTP listener has no filter-chain matches, so its HTTP connection
+    # manager (HCM) sits in the default filter chain. A TLS listener needs SNI
+    # matches, so its HCM sits in each of filter_chains: the jsonPath selects
+    # every one, so no chain index is hardcoded; jsonPath resolves to the
+    # http_filters list and the path appends the position. The config is
+    # filter-level, not per-route: a per-route config gets its own buckets on
+    # every route, so each HTTP method would get its own budget. The actions and the descriptors
+    # live in this filter's own config, keyed by its name, so they never collide
+    # with the after-auth layer's. Only client-independent keys are allowed
+    # here (the source IP, or the absence of a header; see the schema), since
+    # every other header is chosen by the client before authorization. The
+    # default token bucket is a ceiling for requests matching no rule: the
+    # remote-address rule always fires, so it only guards a rules gap.
+    - type: type.googleapis.com/envoy.config.listener.v3.Listener
+      name: {{ $resource }}
+      operation:
+        op: add
+        {{- if eq .protocol "HTTPS" }}
+        jsonPath: "$.filter_chains[*].filters[0].typed_config.http_filters"
+        {{- else }}
+        jsonPath: "$.default_filter_chain.filters[0].typed_config.http_filters"
+        {{- end }}
+        path: /0
+        value:
+          name: {{ $filterName }}
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+            stat_prefix: preauth_local_rate_limiter
+            max_dynamic_descriptors: 1000
+            token_bucket:
+              max_tokens: 10000
+              tokens_per_fill: 10000
+              fill_interval: 1s
+            filter_enabled:
+              default_value:
+                numerator: 100
+                denominator: HUNDRED
+            filter_enforced:
+              default_value:
+                numerator: 100
+                denominator: HUNDRED
+            always_consume_default_token_bucket: false
+            rate_limits:
+              {{- range $i, $rule := $rules }}
+              - actions:
+                {{- if $rule.sourceIP }}
+                  # A bucket per client IP: the action generates a descriptor keyed
+                  # by the remote address, and the value-less entry below matches
+                  # every address distinctly.
+                  - remote_address: {}
+                {{- else }}
+                  # One shared bucket for requests whose header is absent or empty:
+                  # the matcher matches any non-empty value, and expect_match
+                  # inverts it.
+                  - header_value_match:
+                      descriptor_key: {{ printf "preauth_rule_%d" $i }}
+                      descriptor_value: {{ printf "preauth_rule_%d" $i }}
+                      expect_match: false
+                      headers:
+                        - name: {{ $rule.missingHeader }}
+                          string_match:
+                            safe_regex:
+                              regex: .+
+                {{- end }}
+              {{- end }}
+            descriptors:
+              {{- range $i, $rule := $rules }}
+              - entries:
+                  {{- if $rule.sourceIP }}
+                  - key: remote_address
+                  {{- else }}
+                  - key: {{ printf "preauth_rule_%d" $i }}
+                    value: {{ printf "preauth_rule_%d" $i }}
+                  {{- end }}
+                token_bucket:
+                  max_tokens: {{ $rule.requests }}
+                  tokens_per_fill: {{ $rule.requests }}
+                  fill_interval: 1s
+              {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}

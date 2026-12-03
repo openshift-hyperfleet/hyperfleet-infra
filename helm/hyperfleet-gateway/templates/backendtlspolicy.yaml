@@ -1,4 +1,5 @@
 {{- $caSecret := include "hyperfleet-gateway.rootCASecretName" . }}
+{{- if .Values.upstream.tls }}
 # Envoy verifies the API's serving certificate against the internal CA and
 # checks its Service DNS name, as the hand-written cluster did.
 apiVersion: gateway.networking.k8s.io/v1
@@ -18,6 +19,7 @@ spec:
       - group: ""
         kind: Secret
         name: {{ $caSecret }}
+{{- end }}
 ---
 # The same verification for the gRPC call to Authorino's authorization listener.
 apiVersion: gateway.networking.k8s.io/v1

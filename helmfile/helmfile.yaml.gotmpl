@@ -33,6 +33,10 @@ values:
   # TokenReview audience shared by gateway AuthConfig and adapter/sentinel clients.
   - machineIdentityAudience: hyperfleet-api
   - additionalMachineServiceAccounts: []
+  # Extra ServiceAccounts allowed to call the Desire Store. Empty by default; the
+  # e2e environments add their test runner (environments/e2e-authentication.yaml.gotmpl).
+  # Adapters are already allowed whenever they are marked desireStoreClient: true.
+  - desireStoreServiceAccounts: []
   # The desire store: the redis release's Service and port in this namespace.
   # Remote adapters write to it and the applier reads it, so both always use
   # the same store.
@@ -46,6 +50,8 @@ values:
         chartRef: {{ env "ADAPTER_CHART_REF" | default "main" }}
       applier:
         chartRef: {{ env "APPLIER_CHART_REF" | default "main" }}
+      desireStore:
+        chartRef: {{ env "DESIRE_STORE_CHART_REF" | default "main" }}
 
 # Environment configurations - e2e-gcp, e2e-kind, kind, gcp
 environments:
@@ -126,6 +132,8 @@ repositories:
     url: git+https://github.com/{{ .Values.chartOrg }}/hyperfleet-adapter@charts?ref={{ .Values.charts.adapter.chartRef }}&sparse=0
   - name: hyperfleet-applier
     url: git+https://github.com/{{ .Values.chartOrg }}/hyperfleet-applier@charts?ref={{ .Values.charts.applier.chartRef }}&sparse=0
+  - name: hyperfleet-desire-store
+    url: git+https://github.com/{{ .Values.chartOrg }}/hyperfleet-desire-store@charts?ref={{ .Values.charts.desireStore.chartRef }}&sparse=0
 
 releases:
   - name: external-dns
@@ -202,6 +210,18 @@ releases:
       component: api
     values:
       - values/base-api.yaml.gotmpl
+
+  # Desire Store API: the rebuildable desire transport the remote adapters
+  # write to and the appliers read from. Its data plane answers 404 until
+  # the Postgres store backend mounts (HYPERFLEET-1671); this deploys the
+  # service, its health and its config wiring.
+  - name: hyperfleet-desire-store
+    namespace: {{ .Values.namespace }}
+    chart: hyperfleet-desire-store/hyperfleet-desire-store
+    labels:
+      component: desire-store
+    values:
+      - values/base-desire-store.yaml.gotmpl
 
   - name: hyperfleet-e2e
     namespace: {{ .Values.namespace }}

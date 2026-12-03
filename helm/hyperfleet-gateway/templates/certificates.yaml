@@ -95,6 +95,7 @@ spec:
     - {{ $authorinoOIDCServiceName }}
     - {{ printf "%s.%s.svc" $authorinoOIDCServiceName .Release.Namespace }}
     - {{ printf "%s.%s.svc.cluster.local" $authorinoOIDCServiceName .Release.Namespace }}
+{{- if .Values.upstream.tls }}
 ---
 apiVersion: cert-manager.io/v1
 kind: Certificate
@@ -116,3 +117,4 @@ spec:
     - {{ .Values.upstream.host }}
     - {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
     - {{ printf "%s.%s.svc.cluster.local" .Values.upstream.host .Release.Namespace }}
+{{- end }}

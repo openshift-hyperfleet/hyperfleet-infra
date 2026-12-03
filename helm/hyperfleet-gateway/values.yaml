@@ -25,6 +25,12 @@ gateway:
 
 # Backend the HTTPRoute sends to; every field is required with no default.
 upstream:
+  # Whether Envoy establishes TLS to the upstream (BackendTLSPolicy against the
+  # internal CA, plus the upstream's serving Certificate). Off for an upstream
+  # that does not serve TLS yet (the Desire Store until it gains TLS): Envoy
+  # then proxies plain HTTP and neither the Certificate nor the BackendTLSPolicy
+  # renders.
+  tls: true
   # Secret holding the upstream's serving certificate. Default: "<host>-server-cert".
   # tlsSecretName: ""
   # Labels of the pods behind `host`; the NetworkPolicy admits this gateway's Envoy
@@ -47,20 +53,42 @@ envoyProxy:
     type: ClusterIP
     annotations: {}
 
-# Extra client-supplied headers to strip before authorization; the identity and
-# tenant headers are always stripped.
+# Client-supplied headers to strip before authorization. Nothing is stripped by
+# default: list every header the release's Authorino sets (identity, tenant, a
+# custom authorino.wristbandHeader, the afterAuth rate-limit keys) so a client
+# cannot forge them. `authorization` is rejected.
 headers:
-  stripOverride: []
+  strip: []
 
 traffic:
-  # Only idempotent methods are retried; POST would surface a spurious 409 and
-  # PATCH can bump the resource generation without changing anything.
   retry:
-    triggers:
-      - connect-failure
-      - refused-stream
-      - reset
-      - gateway-error
+    triggers: []
+
+  # Layered local rate limiting (the Desire Store design: limit invalid traffic
+  # before authorization, caller-class and partition limits after). null, the
+  # default, rate limits nothing. Each rule keys on exactly one thing; a request
+  # matching several rules gets the strictest limit. Buckets are per Envoy
+  # replica, not fleet-wide quotas. Every limit is requests per second (there
+  # is no unit), and every 429 carries Retry-After: 1 (a hint, not a
+  # guarantee that a retry succeeds) and the rate-limit problem type (fixed in
+  # the template, not values).
+  rateLimit: null
+  # beforeAuth is an EnvoyPatchPolicy: a second local rate limit filter patched
+  #   in before ext_authz, so its buckets also count the requests Authorino
+  #   denies. It depends on Envoy Gateway's generated xDS layout. Only the
+  #   source IP and a missing header can key it: every other header is chosen by
+  #   the client before authorization, so a bucket on it is unbounded.
+  # afterAuth is the BackendTrafficPolicy's own local rate limit, which runs
+  #   after ext_authz and keys on the headers Authorino sets. They are not stripped
+  #   from client requests automatically: list them in headers.strip so
+  #   they cannot be forged.
+  # rateLimit:
+  #   beforeAuth:
+  #     - {sourceIP: true, requests: 20}                # a bucket per client IP
+  #     - {missingHeader: authorization, requests: 1}    # absent or empty: one shared bucket
+  #   afterAuth:
+  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500}
+  #     - {header: x-hf-partition, perValue: true, requests: 50}  # a bucket per partition
 
 monitoring:
   podMonitor:
@@ -95,7 +123,9 @@ authorino:
   # Restricts which AuthConfigs this instance loads, so two Authorinos stay disjoint.
   # Only key, !key, key=value and key!=value terms: Authorino treats an unparseable
   # selector as matching everything.
-  authConfigLabelSelectors: hyperfleet.io/gateway=general
+  # Required, no default: every release names the AuthConfigs it loads. It must match
+  # the release's authConfigLabels.
+  authConfigLabelSelectors: ""
   # Test-only CA for the mock issuer, mounted into Authorino's trust store.
   mockIssuerCASecretName: ""
   # Konflux-built internal image (HYPERFLEET-1949), promoted to the production
@@ -103,12 +133,23 @@ authorino:
   wristbandHookImage: quay.io/redhat-services-prod/hyperfleet-tenant/hyperfleet/hyperfleet-infra-wristband-tools@sha256:0d141ea9f2aaf26e8e9570c48db2d5de1792eadfe0a59c72d4967596da71de59
   # The header the wristband leaves in. The default writes "Bearer <wristband>"
   # over the caller's credential; any other name carries the raw token, deletes the
-  # caller's `authorization` after it, and is stripped from client requests.
+  # caller's `authorization` after it. List it in headers.strip.
   wristbandHeader: authorization
+  # Name of the AuthConfig this chart renders. The API's Helmfile values build
+  # their wristband issuer URL from the default, so a release that changes it
+  # must know what its upstream validates.
+  authConfigName: hyperfleet-tenant-policy
+  # The shard label on the AuthConfig. No default: Helm merges maps, so a
+  # default would leak into every release's labels. It must match the release's
+  # own authConfigLabelSelectors, so a second Authorino in the namespace never
+  # loads this AuthConfig.
+  authConfigLabels: {}
 
   # Set `policy: null` when the AuthConfigs come from elsewhere (an operator).
   policy:
-    # At least one is required. Helmfile supplies the human provider.
+    # Human identity providers (optional: a machine-only policy has none, and
+    # is fail-closed — no providers plus an empty machine allow-list denies
+    # everything). Helmfile supplies the human provider.
     identityProviders: []
     # - name: human-jwt
     #   issuerUrl: https://idp.example.com/realms/hyperfleet
@@ -126,12 +167,17 @@ authorino:
       # sentinels and adapters. Empty denies every machine caller (fail-closed).
       allowedServiceAccounts: []
 
-    # Active AuthConfig model (onprem|oracle). Keep in sync with base-api tenant dimensions.
-    tenant:
-      model: onprem
+    # Extra authorization rules, rendered after the built-in identity and
+    # service-account rules. Each item is one named Authorino authorization
+    # rule; the body (patternMatching, cel, ...) passes through unchanged.
+    extraAuthorization: []
+    # - name: require-partition-path
+    #   patternMatching:
+    #     patterns:
+    #       - predicate: request.path.matches('^/api/[^/]+/partitions/[^/]+(/.*)?$')
 
-    # The signing Secret holds a PKCS#1 RSA key.pem, required by the pinned
-    # Authorino version. The first listed key signs; make rotate-wristband-key
+    # The signing Secret holds key.pem: a PKCS#1 RSA key for RS256, a SEC1 EC key
+    # (prime256v1) for ES256. The first listed key signs; make rotate-wristband-key
     # manages the list (it rotates the API gateway's key, release
     # hyperfleet-gateway).
     wristband:
@@ -140,9 +186,25 @@ authorino:
       # audience: ""
       # Wristband lifetime in seconds.
       tokenDuration: 300
+      # Signing algorithm. RS256 is what hyperfleet-api accepts, so the general
+      # gateway keeps it; the Desire Store gateway sets ES256.
+      algorithm: RS256
       # Name of the key created on a fresh install. Rotated keys get new names
       # because the name is the JWT key ID.
       signingKeySecretName: hyperfleet-wristband-signing-key
       # Set only by make rotate-wristband-key, signer first. Empty keeps the keys
       # the AuthConfig already lists.
       signingKeys: []
+      # Wristband claims beyond aud, in order. Each item is one named claim;
+      # the body (value, selector or expression) passes through unchanged.
+      claims: []
+      # - name: hf_identity
+      #   selector: auth.identity.hf_identity
+
+    # Success headers set toward the upstream, in order. Each item is one named
+    # header; the body (value, plain, when) passes through unchanged.
+    responseHeaders: []
+    # - name: x-hf-caller-class
+    #   plain:
+    #     value: fleet-scoped
+

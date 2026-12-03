@@ -78,6 +78,9 @@
           "minimum": 1,
           "maximum": 65535
         },
+        "tls": {
+          "type": "boolean"
+        },
         "tlsSecretName": {
           "type": "string"
         },
@@ -137,7 +140,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "stripOverride": {
+        "strip": {
           "type": "array",
           "uniqueItems": true,
           "items": {
@@ -157,7 +160,6 @@
           "properties": {
             "triggers": {
               "type": "array",
-              "minItems": 1,
               "uniqueItems": true,
               "items": {
                 "type": "string",
@@ -175,6 +177,60 @@
                   "internal",
                   "resource-exhausted",
                   "unavailable"
+                ]
+              }
+            }
+          }
+        },
+        "rateLimit": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {
+            "beforeAuth": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "description": "Before authorization the client controls every header, so only keys the proxy can derive without trusting the request are allowed: the source IP, or one shared bucket for requests without the named header.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["sourceIP", "requests"],
+                    "properties": {
+                      "sourceIP": { "const": true },
+                      "requests": { "type": "integer", "minimum": 1 }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["missingHeader", "requests"],
+                    "properties": {
+                      "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                      "requests": { "type": "integer", "minimum": 1 }
+                    }
+                  }
+                ]
+              }
+            },
+            "afterAuth": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["requests", "header"],
+                "properties": {
+                  "requests": { "type": "integer", "minimum": 1 },
+                  "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+                  "value": { "type": "string", "minLength": 1 },
+                  "perValue": { "const": true }
+                },
+                "oneOf": [
+                  { "required": ["value"] },
+                  { "required": ["perValue"] }
                 ]
               }
             }
@@ -248,8 +304,18 @@
           }
         },
         "authConfigLabelSelectors": {
+          "type": "string"
+        },
+        "authConfigName": {
           "type": "string",
-          "pattern": "^(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?!=[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?=[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|!([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)(,(([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?!=[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?=[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|!([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?|([a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?))*$"
+          "minLength": 1,
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        },
+        "authConfigLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "mockIssuerCASecretName": {
           "type": "string"
@@ -354,17 +420,15 @@
                 "audience"
               ]
             },
-            "tenant": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "model": {
-                  "type": "string",
-                  "enum": [
-                    "onprem",
-                    "oracle"
-                  ]
-                }
+            "extraAuthorization": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "minLength": 1 }
+                },
+                "additionalProperties": true
               }
             },
             "wristband": {
@@ -379,6 +443,10 @@
                   "type": "integer",
                   "minimum": 1
                 },
+                "algorithm": {
+                  "type": "string",
+                  "enum": ["RS256", "ES256"]
+                },
                 "signingKeySecretName": {
                   "type": "string",
                   "minLength": 1
@@ -390,11 +458,33 @@
                     "maxLength": 253,
                     "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
                   }
+                },
+                "claims": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                      "name": { "type": "string", "minLength": 1 }
+                    },
+                    "additionalProperties": true
+                  }
                 }
               },
               "required": [
                 "audience"
               ]
+            },
+            "responseHeaders": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+                },
+                "additionalProperties": true
+              }
             }
           }
         }
@@ -415,13 +505,9 @@
             "properties": {
               "policy": {
                 "required": [
-                  "identityProviders",
                   "machineIdentity"
                 ],
                 "properties": {
-                  "identityProviders": {
-                    "minItems": 1
-                  },
                   "machineIdentity": {
                     "required": [
                       "audience",

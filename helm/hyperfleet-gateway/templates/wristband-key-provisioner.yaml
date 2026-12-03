@@ -104,6 +104,7 @@ spec:
             - -ec
             - |
               signer={{ first $keys | quote }}
+              key_algorithm={{ $.Values.authorino.policy.wristband.algorithm | default "RS256" | quote }}
               work_dir=/work
               umask 077
               key_file=$(mktemp "${work_dir}/wristband-key.XXXXXX")
@@ -124,6 +125,15 @@ spec:
                 if ! base64 --decode "${encoded_file}" > "${key_file}" 2>/dev/null; then
                   echo "ERROR: existing Secret ${secret_name} has invalid key.pem data; it was not modified" >&2
                   return 1
+                fi
+                if [[ "${key_algorithm}" == ES256 ]]; then
+                  if [[ $(head -n 1 "${key_file}") != "-----BEGIN EC PRIVATE KEY-----" ]] \
+                      || ! openssl ec -in "${key_file}" -check -noout >/dev/null 2>&1 \
+                      || ! openssl ec -in "${key_file}" -noout -text 2>/dev/null | grep -q "ASN1 OID: prime256v1"; then
+                    echo "ERROR: existing Secret ${secret_name} does not contain a valid prime256v1 EC private key; it was not modified" >&2
+                    return 1
+                  fi
+                  return 0
                 fi
                 if [[ $(head -n 1 "${key_file}") != "-----BEGIN RSA PRIVATE KEY-----" ]] \
                     || ! openssl rsa -in "${key_file}" -check -noout >/dev/null 2>&1; then
@@ -155,10 +165,18 @@ spec:
                   return 1
                 fi
 
-                openssl genrsa -traditional -out "${key_file}" 3072 >/dev/null 2>&1
-                if [[ $(head -n 1 "${key_file}") != "-----BEGIN RSA PRIVATE KEY-----" ]]; then
-                  echo "ERROR: generated wristband key is not a PKCS#1 RSA private key" >&2
-                  return 1
+                if [[ "${key_algorithm}" == ES256 ]]; then
+                  openssl ecparam -name prime256v1 -genkey -noout -out "${key_file}" >/dev/null 2>&1
+                  if [[ $(head -n 1 "${key_file}") != "-----BEGIN EC PRIVATE KEY-----" ]]; then
+                    echo "ERROR: generated wristband key is not a prime256v1 EC private key" >&2
+                    return 1
+                  fi
+                else
+                  openssl genrsa -traditional -out "${key_file}" 3072 >/dev/null 2>&1
+                  if [[ $(head -n 1 "${key_file}") != "-----BEGIN RSA PRIVATE KEY-----" ]]; then
+                    echo "ERROR: generated wristband key is not a PKCS#1 RSA private key" >&2
+                    return 1
+                  fi
                 fi
 
                 # Labeled at creation, so a stop cannot leave a key the sweep never finds.
