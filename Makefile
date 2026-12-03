@@ -1004,9 +1004,9 @@ validate-namespace-cleaner: check-helm ## Validate namespace-cleaner Helm chart 
 test-namespace-cleaner: check-jq ## Run the namespace-cleaner script against stub kubectl and curl
 	@./scripts/test-namespace-cleaner.sh
 
-.PHONY: test-release-ref
-test-release-ref: ## Verify CHART_REF defaulting and chart-ref precedence
-	@./scripts/test-release-ref.sh
+.PHONY: test-chart-ref
+test-chart-ref: ## Verify CHART_REF defaulting and chart-ref precedence
+	@./scripts/test-chart-ref.sh
 
 .PHONY: print-chart-refs
 print-chart-refs: ## Print the resolved component chart refs for the current environment
@@ -1098,7 +1098,7 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) validate-desire-delivery
 	$(MAKE) validate-tenant-claims
 	$(MAKE) validate-fixture-entities
-	$(MAKE) test-release-ref
+	$(MAKE) test-chart-ref
 
 .PHONY: health-check-desire-delivery
 health-check-desire-delivery: check-kubectl ## Verify desire delivery components (Redis + applier)
