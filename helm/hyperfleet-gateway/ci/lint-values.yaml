@@ -9,6 +9,9 @@ upstream:
     app.kubernetes.io/instance: hyperfleet-api
     app.kubernetes.io/component: api
 authorino:
+  authConfigLabelSelectors: hyperfleet.io/gateway=api
+  authConfigLabels:
+    hyperfleet.io/gateway: api
   policy:
     machineIdentity:
       audience: hyperfleet-api

@@ -115,10 +115,8 @@ traffic:
     beforeAuth:
       - sourceIP: true
         requests: 20
-        unit: Second
       - missingHeader: authorization
         requests: 1
-        unit: Second
     # The after-auth layer (the BackendTrafficPolicy's own local limit): per
     # caller class and per partition, from the headers the Desire Store
     # AuthConfigs set: the fleet policy sets fleet-scoped, per-partition
@@ -128,13 +126,10 @@ traffic:
       - header: x-hf-caller-class
         value: remote-applier
         requests: 2000
-        unit: Second
       - header: x-hf-caller-class
         value: fleet-scoped
         requests: 500
-        unit: Second
       - header: x-hf-partition
         perValue: true
         requests: 50
-        unit: Second
 

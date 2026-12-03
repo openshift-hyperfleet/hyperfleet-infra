@@ -196,21 +196,19 @@
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["sourceIP", "requests", "unit"],
+                    "required": ["sourceIP", "requests"],
                     "properties": {
                       "sourceIP": { "const": true },
-                      "requests": { "type": "integer", "minimum": 1 },
-                      "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] }
+                      "requests": { "type": "integer", "minimum": 1 }
                     }
                   },
                   {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["missingHeader", "requests", "unit"],
+                    "required": ["missingHeader", "requests"],
                     "properties": {
                       "missingHeader": { "type": "string", "pattern": "^[a-z0-9-]+$" },
-                      "requests": { "type": "integer", "minimum": 1 },
-                      "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] }
+                      "requests": { "type": "integer", "minimum": 1 }
                     }
                   }
                 ]
@@ -223,10 +221,9 @@
               "items": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["requests", "unit", "header"],
+                "required": ["requests", "header"],
                 "properties": {
                   "requests": { "type": "integer", "minimum": 1 },
-                  "unit": { "type": "string", "enum": ["Second", "Minute", "Hour", "Day"] },
                   "header": { "type": "string", "pattern": "^[a-z0-9-]+$" },
                   "value": { "type": "string", "minLength": 1 },
                   "perValue": { "const": true }

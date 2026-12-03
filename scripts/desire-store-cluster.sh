@@ -66,11 +66,9 @@ require_namespace() {
 
 validate_partition() {
     [[ "$1" =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] || fail "partition '$1' must be a DNS label (lowercase alphanumerics and dashes)"
-    # The partition is a label value and a hostname label, both limited to 63.
+    # The partition is a label value and a hostname label, both limited to 63,
+    # so a longer name would render a manifest the API server rejects.
     (( ${#1} <= 63 )) || fail "partition '$1' is ${#1} characters; a DNS label is at most 63"
-    # The partition is written as a label value (63 characters at most), so a
-    # longer name would render a manifest the API server rejects.
-    (( ${#1} <= 63 )) || fail "partition '$1' is ${#1} characters; a partition name is at most 63"
     [[ "desire-store-$1" != "$FLEET_AUTHCONFIG" ]] \
         || fail "partition '$1' would render the fleet AuthConfig's name ($FLEET_AUTHCONFIG); registering it would overwrite the fleet policy"
 }

@@ -534,6 +534,43 @@ if render_api_gateway bogus >/dev/null 2>&1; then
     exit 1
 fi
 
+# Shard isolation, checked on what Helmfile really deploys: Authorino treats a
+# selector it cannot parse as matching every AuthConfig, so each release's
+# selector must be exactly its shard term, and each release's AuthConfig must
+# carry its own shard label and nothing of the other shard's.
+render_gateway_release() {
+    NAMESPACE=hf-validate-shard RUN_ID=hf-validate-shard OIDC_ISSUER_MODE=mock OIDC_ISSUER_URL='' \
+        helmfile -f helmfile/helmfile.yaml.gotmpl -e "$1" -l "name=$2" template --skip-deps 2>&1
+}
+for shard_env in e2e-kind e2e-gcp; do
+    for release in hyperfleet-gateway desire-store-gateway; do
+        if ! shard_out=$(render_gateway_release "$shard_env" "$release"); then
+            echo "ERROR: Helmfile render of $release failed in $shard_env" >&2
+            echo "$shard_out" >&2
+            exit 1
+        fi
+        case "$release" in
+            hyperfleet-gateway)
+                own_selector='hyperfleet.io/gateway=api'
+                own_label='hyperfleet.io/gateway: "api"'
+                other_label='hyperfleet.io/desire-store'
+                ;;
+            desire-store-gateway)
+                own_selector='hyperfleet.io/desire-store'
+                own_label='hyperfleet.io/desire-store: "true"'
+                other_label='hyperfleet.io/gateway'
+                ;;
+        esac
+        assert_contains "$(rendered_document "$shard_out" Authorino)" "^  authConfigLabelSelectors: \"$own_selector\"\$" \
+            "$release ($shard_env): the Authorino selector is not exactly $own_selector"
+        shard_authconfig=$(rendered_document "$shard_out" AuthConfig)
+        assert_contains "$shard_authconfig" "^    $own_label\$" \
+            "$release ($shard_env): the AuthConfig does not carry $own_label, so its own Authorino never loads it"
+        assert_not_contains "$shard_authconfig" "$other_label" \
+            "$release ($shard_env): the AuthConfig carries the other shard's label $other_label"
+    done
+done
+
 # Wristband claims, success headers and extra authorization rules pass through
 # from the values in order, with their bodies unchanged: the tenant models live
 # in the Helmfile values (api-gateway.yaml.gotmpl), not in the chart.
@@ -981,7 +1018,7 @@ assert_not_contains "$default_out" 'rateLimit:' 'a BackendTrafficPolicy rate lim
 # limit; the two never collide because each carries its actions in its own
 # per-filter config. The headers afterAuth keys on are not stripped unless listed
 # in headers.strip.
-rl='traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"missingHeader":"authorization","requests":2,"unit":"Minute"}],"afterAuth":[{"header":"x-hf-caller-class","value":"remote-applier","requests":500,"unit":"Second"},{"header":"x-hf-partition","perValue":true,"requests":50,"unit":"Hour"}]}'
+rl='traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20},{"missingHeader":"authorization","requests":2}],"afterAuth":[{"header":"x-hf-caller-class","value":"remote-applier","requests":500},{"header":"x-hf-partition","perValue":true,"requests":50}]}'
 rl_out=$(render_gateway --set-json "$rl")
 rl_epp=$(rendered_document "$rl_out" EnvoyPatchPolicy)
 assert_contains "$rl_epp" 'jsonPath: "$.default_filter_chain.filters\[0\].typed_config.http_filters"' \
@@ -1006,7 +1043,7 @@ assert_contains "$rl_epp" 'remote_address: {}' 'a sourceIP rule does not use the
 assert_not_contains "$rl_epp" 'request_headers' 'the before-auth layer keys on a client-chosen header'
 assert_contains "$rl_epp" 'expect_match: false' 'a missingHeader rule does not invert the header match'
 assert_contains "$rl_epp" 'max_tokens: 20' 'a rule bucket does not carry the configured requests'
-assert_contains "$rl_epp" 'fill_interval: 60s' 'a rule bucket does not carry the configured unit'
+assert_contains "$rl_epp" 'fill_interval: 1s' 'a rule bucket does not refill every second'
 assert_contains "$rl_out" 'type: Local' 'the after-auth layer is not a local rate limit'
 assert_contains "$rl_out" 'type: Distinct' 'a perValue after-auth rule does not select Distinct'
 assert_contains "$rl_out" 'type: Exact' 'a value after-auth rule does not select Exact'
@@ -1018,15 +1055,20 @@ rl_override=$(grep -c 'HYPERFLEET-LMT-001' <<<"$rl_out" || true)
     echo "ERROR: the 429 problem-type body does not render on both BackendTrafficPolicies" >&2
     exit 1
 }
+rl_local=$(grep -c '^    - source: Local$' <<<"$rl_out" || true)
+[[ "$rl_local" == 2 ]] || {
+    echo "ERROR: the 429 override is not source: Local on both BackendTrafficPolicies, so it would replace upstream 429s" >&2
+    exit 1
+}
 assert_contains "$rl_out" 'Retry-After' 'the 429 response carries no Retry-After'
 assert_contains "$rl_out" '%REQ(:PATH)%' 'the 429 body has no per-request instance'
 
 # Two sourceIP rules would render the same Envoy descriptor, which Envoy rejects.
-if render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"sourceIP":true,"requests":5,"unit":"Minute"}]}' >/dev/null 2>&1; then
+if render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20},{"sourceIP":true,"requests":5}]}' >/dev/null 2>&1; then
     echo "ERROR: two sourceIP beforeAuth rules were accepted" >&2
     exit 1
 fi
-render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20,"unit":"Second"},{"missingHeader":"authorization","requests":1,"unit":"Second"},{"missingHeader":"x-api-key","requests":1,"unit":"Second"}]}' >/dev/null \
+render_gateway --set-json 'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":20},{"missingHeader":"authorization","requests":1},{"missingHeader":"x-api-key","requests":1}]}' >/dev/null \
     || { echo "ERROR: one sourceIP rule with several missingHeader rules was rejected" >&2; exit 1; }
 # A second gateway with rate limiting draws no object name from the first.
 rl_second=$(helm template ds "$GATEWAY_CHART" --namespace default "${second_gateway_args[@]}" --set-json "$rl" 2>&1)
@@ -1036,18 +1078,19 @@ assert_contains "$rl_second" 'name: desire-store-gateway-preauth-ratelimit' \
 
 # The schema pins the rule grammar. beforeAuth accepts only the source IP and a
 # missing header: the client chooses every other header before authorization.
+# The unit is gone (every limit is per second), so a leftover unit key is rejected too.
 for bad_rl in \
-    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"header":"x","requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"header":"x","value":"y","perValue":true,"requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"header":"host","perValue":true,"requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"header":"authorization","value":"Bearer x","requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"missingHeader":"authorization","perValue":true,"requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"header":"x","requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":0,"unit":"Second"}]}' \
-    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":1,"unit":"Week"}]}' \
-    'traffic.rateLimit={"afterAuth":[{"sourceIP":true,"requests":1,"unit":"Second"}]}' \
-    'traffic.rateLimit={"afterAuth":[{"header":"x-hf-caller-class","requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"header":"x","requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"x","value":"y","perValue":true,"requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"host","perValue":true,"requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"authorization","value":"Bearer x","requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"missingHeader":"authorization","perValue":true,"requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"header":"x","requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"requests":1}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":0}]}' \
+    'traffic.rateLimit={"beforeAuth":[{"sourceIP":true,"requests":1,"unit":"Second"}]}' \
+    'traffic.rateLimit={"afterAuth":[{"sourceIP":true,"requests":1}]}' \
+    'traffic.rateLimit={"afterAuth":[{"header":"x-hf-caller-class","requests":1}]}' \
     'traffic.rateLimit={"beforeAuth":[]}'; do
     if render_gateway --set-json "$bad_rl" >/dev/null 2>&1; then
         echo "ERROR: $bad_rl was accepted" >&2

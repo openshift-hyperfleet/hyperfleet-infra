@@ -68,8 +68,10 @@ traffic:
   # before authorization, caller-class and partition limits after). null, the
   # default, rate limits nothing. Each rule keys on exactly one thing; a request
   # matching several rules gets the strictest limit. Buckets are per Envoy
-  # replica, not fleet-wide quotas, and every 429 carries Retry-After and the
-  # rate-limit problem type (fixed in the template, not a value).
+  # replica, not fleet-wide quotas. Every limit is requests per second (there
+  # is no unit), and every 429 carries Retry-After: 1 (a hint, not a
+  # guarantee that a retry succeeds) and the rate-limit problem type (fixed in
+  # the template, not values).
   rateLimit: null
   # beforeAuth is an EnvoyPatchPolicy: a second local rate limit filter patched
   #   in before ext_authz, so its buckets also count the requests Authorino
@@ -82,11 +84,11 @@ traffic:
   #   they cannot be forged.
   # rateLimit:
   #   beforeAuth:
-  #     - {sourceIP: true, requests: 20, unit: Second}                # a bucket per client IP
-  #     - {missingHeader: authorization, requests: 1, unit: Second}    # absent or empty: one shared bucket
+  #     - {sourceIP: true, requests: 20}                # a bucket per client IP
+  #     - {missingHeader: authorization, requests: 1}    # absent or empty: one shared bucket
   #   afterAuth:
-  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500, unit: Second}
-  #     - {header: x-hf-partition, perValue: true, requests: 50, unit: Second}  # a bucket per partition
+  #     - {header: x-hf-caller-class, value: remote-applier, requests: 500}
+  #     - {header: x-hf-partition, perValue: true, requests: 50}  # a bucket per partition
 
 monitoring:
   podMonitor:

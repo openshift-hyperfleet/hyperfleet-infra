@@ -392,7 +392,7 @@ ext_authz port) is written into the templates. `values.yaml` has these blocks:
 | `envoyProxy` | Replicas, resources, log level, and the Service type and annotations |
 | `monitoring.podMonitor.enabled` | Renders a PodMonitor that scrapes the proxy pods; Helmfile sets it when `OBSERVABILITY_ENABLED=true` |
 | `headers.strip`, `traffic.retry` | Headers removed before authorization (none by default: a release lists the headers its Authorino sets), and the triggers that are retried (only `GET`, `HEAD`, `PUT` and `DELETE` are, fixed in the route) |
-| `traffic.rateLimit` | Layered local rate limiting, `null` by default. `beforeAuth` (per source IP, or one shared bucket for a missing header; client-chosen headers cannot key it, since the client sets them before authorization) is an `EnvoyPatchPolicy`: a second local rate limit filter patched in before `ext_authz`, so its buckets also count the requests Authorino denies. `afterAuth` (per header value, `Exact` or `Distinct`) is the `BackendTrafficPolicy`'s own local limit and runs after authorization; the headers it keys on are not stripped automatically, so list the Authorino-set ones in `headers.strip`. Every 429 carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy replica |
+| `traffic.rateLimit` | Layered local rate limiting, `null` by default. `beforeAuth` (per source IP, or one shared bucket for a missing header; client-chosen headers cannot key it, since the client sets them before authorization) is an `EnvoyPatchPolicy`: a second local rate limit filter patched in before `ext_authz`, so its buckets also count the requests Authorino denies. `afterAuth` (per header value, `Exact` or `Distinct`) is the `BackendTrafficPolicy`'s own local limit and runs after authorization; the headers it keys on are not stripped automatically, so list the Authorino-set ones in `headers.strip`. Every limit is `requests` per second (there is no unit), and every 429 Envoy generates carries `Retry-After: 1`, a hint and not a guarantee that a retry succeeds, and the rate-limit problem type; an upstream 429 passes through unchanged. Buckets are per Envoy replica |
 | `authorino` | Everything Authorino: the instance (`name`, `image`, `logLevel`, `hosts`, `authConfigLabelSelectors`, `mockIssuerCASecretName`), `wristbandHookImage` (the image of the signing-key hook Jobs, read in every state), `wristbandHeader` (the header the wristband leaves in: the default `authorization` writes `Bearer <wristband>` over the caller's credential; any other name, such as `x-wristband`, carries the raw token and the caller's `authorization` header is deleted after authorization; see below) and its `policy` |
 | `authorino.policy` | The AuthConfig this chart renders: identity providers (optional: a machine-only policy is valid), machine identity, the wristband and, as pass-through lists, `extraAuthorization`, `wristband.claims` and `responseHeaders` (the tenant model lives in `helmfile/values/api-gateway.yaml.gotmpl`). The chart assumes nothing about the callers or the upstream: `machineIdentity.audience` (the TokenReview audience) and `wristband.audience` (what the upstream validates the wristband against) are required with no defaults, and `machineIdentity.allowedServiceAccounts` (exact names, empty denies every machine caller) must list the machine callers. `policy.wristband.tokenDuration` defaults to 300; `signingKeySecretName` is the key created on a fresh install; `signingKeys` is set only by `make rotate-wristband-key`. Set `policy: null` for a gateway whose AuthConfigs come from elsewhere: no AuthConfig and no signing-key hooks are rendered |
 
@@ -434,7 +434,7 @@ MACHINE_TOKEN_AUDIENCE=hyperfleet-desire-store make mint-machine-token`. The wri
 identity and partition (read from the request path) and leaves in `x-wristband`,
 matching the Desire Store API's issuer and audience. Per-partition bindings —
 one AuthConfig per registered management cluster, on that partition's hostname —
-come with the Desire Store operator (HYPERFLEET-1831), and `make
+come with the operator (HYPERFLEET-1831), and `make
 register-desire-store-cluster` stands in for it (below). A partition hostname
 without a registered binding is denied (Authorino matches no AuthConfig for it).
 
@@ -449,8 +449,9 @@ every Envoy Gateway version bump must re-verify the patch (the controller
 reports `Programmed: False` when the layout changed). The after-auth layer is
 the `BackendTrafficPolicy`'s own local limit; the Desire Store gateway's rules
 key on `x-hf-caller-class` and `x-hf-partition`, which its AuthConfigs set (the
-fleet policy sets `fleet-scoped`, a registered binding `remote-applier`). Every 429
-carries `Retry-After` and the rate-limit problem type. Buckets are per Envoy
+fleet policy sets `fleet-scoped`, a registered binding `remote-applier`). Every limit
+is `requests` per second, and every 429 Envoy generates carries `Retry-After: 1` and the
+rate-limit problem type; an upstream 429 passes through unchanged. Buckets are per Envoy
 replica, not fleet-wide quotas.
 
 **How gateways are deployed.** Like adapters and Sentinels: each environment lists
@@ -467,7 +468,8 @@ disjoint. The label on the rendered AuthConfig is the release's `authorino.authC
 `hyperfleet.io/gateway: api`, matching the selector `hyperfleet.io/gateway=api`,
 and the Desire Store's (fleet and per-partition AuthConfigs) carries `hyperfleet.io/desire-store`. The selector has no default: every release sets it, and the API gateway sets `hyperfleet.io/gateway=api` in its values. The selector may use only `key`, `!key`, `key=value` and `key!=value` terms separated
 by commas, and it cannot be empty: Authorino treats a selector it cannot parse as matching
-everything, so the schema rejects anything else.
+everything. The schema only requires a non-empty string; `make validate-authorino` checks
+both releases' real Helmfile renders for exactly their own selector and AuthConfig label.
 
 ### Gateway Authentication (Authorino)
 
@@ -849,7 +851,7 @@ answers 404 until the Postgres store backend mounts (HYPERFLEET-1671).
 `make install-desire-store` and `make uninstall-desire-store` manage its release.
 
 **Registering Desire Store clusters.** `make register-desire-store-cluster` is
-the stand-in for the Desire Store operator's bindings (HYPERFLEET-1831): one
+the stand-in for the operator's bindings (HYPERFLEET-1831): one
 AuthConfig per partition, served on `<partition>.desire-store`, authenticating
 that cluster's callers with TokenReview (audience `hyperfleet-desire-store`)
 restricted to the registered ServiceAccount, and pinning the request's path

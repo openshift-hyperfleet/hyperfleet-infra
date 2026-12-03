@@ -32,13 +32,18 @@ spec:
         {{- end }}
   {{- end }}
   {{- if $rateLimit }}
-  # The rate-limit response is fixed, not a value: every 429 this gateway
-  # sends (either rate limit layer) carries Retry-After and the standard's
-  # rate-limit problem type. The Envoy command operators fill the per-request
-  # fields; the limit and window are constants because no operator exposes
-  # the bucket that tripped.
+  # The rate-limit response is fixed, not a value: every 429 Envoy generates
+  # here (either rate limit layer) carries Retry-After and the standard's
+  # rate-limit problem type. source: Local keeps the override off the upstream's
+  # own responses, so an upstream 429 passes through with its body and
+  # Retry-After (without it Envoy Gateway applies source: All, v1.8.0 or later). The Envoy command operators fill the per-request
+  # fields. Every limit is per second and its bucket refills each second, so a
+  # constant Retry-After of 1 is an upper bound on the wait, not a promise: the
+  # refilled tokens may go to other callers or to another replica's bucket, and
+  # no operator exposes the bucket that tripped.
   responseOverride:
-    - match:
+    - source: Local
+      match:
         statusCodes:
           - value: 429
       response:
@@ -69,7 +74,7 @@ spec:
                   {{- end }}
           limit:
             requests: {{ .requests }}
-            unit: {{ .unit }}
+            unit: Second
         {{- end }}
   {{- end }}
 {{- end }}

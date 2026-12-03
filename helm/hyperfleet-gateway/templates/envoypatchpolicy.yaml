@@ -12,7 +12,6 @@
 {{- end }}
 {{- $fullname := include "hyperfleet-gateway.fullname" . }}
 {{- $filterName := printf "envoy.filters.http.local_ratelimit/%s-preauth" $fullname }}
-{{- $unitToDuration := dict "Second" "1s" "Minute" "60s" "Hour" "3600s" "Day" "86400s" }}
 {{- $gatewayName := include "hyperfleet-gateway.gatewayName" . }}
 # The before-auth rate limit layer. Envoy Gateway adds at most one local rate
 # limit filter, positioned after ext_authz, so a limit that must also count the
@@ -117,7 +116,7 @@ spec:
                 token_bucket:
                   max_tokens: {{ $rule.requests }}
                   tokens_per_fill: {{ $rule.requests }}
-                  fill_interval: {{ get $unitToDuration $rule.unit }}
+                  fill_interval: 1s
               {{- end }}
     {{- end }}
     {{- end }}
