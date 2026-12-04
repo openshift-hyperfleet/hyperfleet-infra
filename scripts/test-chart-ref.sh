@@ -24,7 +24,7 @@ fail() {
 # arguments.
 probe_make() {
   env -u CHART_REF -u GIT_BRANCH -u HELMFILE_ENV \
-    -u API_CHART_REF -u SENTINEL_CHART_REF -u ADAPTER_CHART_REF -u APPLIER_CHART_REF \
+    -u API_CHART_REF -u SENTINEL_CHART_REF -u ADAPTER_CHART_REF -u APPLIER_CHART_REF -u DESIRE_STORE_CHART_REF \
     -u MAKEFLAGS -u MAKEOVERRIDES \
     make "$@"
 }
@@ -41,7 +41,7 @@ expect_ref() {
 
 expect_all_refs() {
   local description="$1" expected="$2" output="$3"
-  for variable in API_CHART_REF SENTINEL_CHART_REF ADAPTER_CHART_REF APPLIER_CHART_REF; do
+  for variable in API_CHART_REF SENTINEL_CHART_REF ADAPTER_CHART_REF APPLIER_CHART_REF DESIRE_STORE_CHART_REF; do
     expect_ref "$description" "$variable" "$expected" "$output"
   done
 }
@@ -137,7 +137,7 @@ if [ -s "${work_dir}/helm-calls" ]; then
 fi
 
 # Image tags do not follow CHART_REF: releases publish semver tags.
-if grep -Eq '^(API|SENTINEL|ADAPTER|APPLIER)_IMAGE_TAG \?= .*CHART_REF' env.gcp env.kind; then
+if grep -Eq '^(API|SENTINEL|ADAPTER|APPLIER|DESIRE_STORE)_IMAGE_TAG \?= .*CHART_REF' env.gcp env.kind; then
   fail "image tags must not be derived from CHART_REF"
 fi
 

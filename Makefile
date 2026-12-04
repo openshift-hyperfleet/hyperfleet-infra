@@ -1010,7 +1010,7 @@ test-chart-ref: ## Verify CHART_REF defaulting and chart-ref precedence
 
 .PHONY: print-chart-refs
 print-chart-refs: ## Print the resolved component chart refs for the current environment
-	@env | grep -E '^(API|SENTINEL|ADAPTER|APPLIER)_CHART_REF=' | sort
+	@env | grep -E '^(API|SENTINEL|ADAPTER|APPLIER|DESIRE_STORE)_CHART_REF=' | sort
 
 .PHONY: ci-validate
 ci-validate: validate-terraform lint-helm lint-shellcheck validate-authorino ## Ci validate: validate terraform (all stacks) + lint helm + lint shellcheck + gateway Authorino templates
