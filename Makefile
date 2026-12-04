@@ -14,6 +14,41 @@ endif
 # Default to gcp
 HELMFILE_ENV ?= gcp
 
+# Chart ref selects each component chart (helm-git ref) through the matching
+# *_CHART_REF variable. An explicit CHART_REF always wins; otherwise it is
+# inferred from the current git branch, so a release branch deploys the charts
+# from that same branch without extra overrides. Image tags are deliberately not
+# derived from it: release images are published from semver git tags, not from
+# the branch name.
+ifeq ($(strip $(CHART_REF)),)
+# GIT_BRANCH is overridable so tests can exercise the detection rules without
+# checking out branches.
+GIT_BRANCH ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null)
+# Only release-X.Y is auto-detected. Validate with make functions: a branch name
+# is untrusted input, git accepts backticks, $(...), '&ref=' and other shell or
+# URL syntax, and it must never reach a shell.
+strip_digits = $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(1)))))))))))
+is_digits = $(and $(1),$(if $(call strip_digits,$(1)),,yes))
+RELEASE_VERSION := $(patsubst release-%,%,$(GIT_BRANCH))
+RELEASE_VERSION_PARTS := $(subst ., ,$(RELEASE_VERSION))
+RELEASE_MAJOR := $(word 1,$(RELEASE_VERSION_PARTS))
+RELEASE_MINOR := $(word 2,$(RELEASE_VERSION_PARTS))
+RELEASE_BRANCH := $(if $(filter release-%,$(GIT_BRANCH)),$(if $(and \
+	$(call is_digits,$(RELEASE_MAJOR)), \
+	$(call is_digits,$(RELEASE_MINOR)), \
+	$(if $(word 3,$(RELEASE_VERSION_PARTS)),,yes), \
+	$(if $(filter $(RELEASE_MAJOR).$(RELEASE_MINOR),$(RELEASE_VERSION)),yes,)),$(GIT_BRANCH)))
+CHART_REF := $(or $(RELEASE_BRANCH),main)
+ifneq ($(or $(RELEASE_BRANCH),$(filter main master,$(GIT_BRANCH))),)
+# A release branch or main/master: nothing to warn about.
+else ifeq ($(GIT_BRANCH),HEAD)
+$(warning WARNING: CHART_REF is not set and HEAD is detached (CI or tag checkout); defaulting to 'main'. Set CHART_REF to override.)
+else ifeq ($(GIT_BRANCH),)
+$(warning WARNING: CHART_REF is not set and the current git branch could not be detected; defaulting to 'main'. Set CHART_REF to override.)
+else
+$(warning WARNING: CHART_REF is not set and branch '$(GIT_BRANCH)' is not a release-X.Y branch; defaulting to 'main'. Set CHART_REF to override.)
+endif
+endif
 
 ifeq ($(findstring gcp,$(HELMFILE_ENV)),)
 	-include env.kind
@@ -399,17 +434,26 @@ endif
 
 # ==== Hyperfleet Targets ====
 # add-helm-repo: add a helm repo for a component
-# Usage: $(call add-helm-repo,<component-name>,<chart-ref>)
+# Usage: $(call add-helm-repo,<component-name>,<chart-ref-variable>)
+# The chart ref is expanded by the shell from the exported environment instead
+# of by make, so a branch name (an implicit input through CHART_REF) cannot
+# inject shell syntax into the command. The value is also restricted to the
+# characters a git ref needs, because helm-git parses the query string: a ref
+# containing '&ref=' would silently change the fetched revision.
 define add-helm-repo
-	helm repo add hyperfleet-$(1) "git+https://github.com/$(CHART_ORG)/hyperfleet-$(1)@charts?ref=$(2)&sparse=0"
+	@case "$${$(2)}" in \
+		""|*[!A-Za-z0-9._/-]*) \
+			echo "ERROR: $(2) must be a git ref using only letters, digits, '.', '_', '/' and '-': '$${$(2)}'" >&2; exit 1 ;; \
+	esac
+	helm repo add hyperfleet-$(1) "git+https://github.com/$(CHART_ORG)/hyperfleet-$(1)@charts?ref=$${$(2)}&sparse=0"
 	helm repo update hyperfleet-$(1)
 endef
 
 .PHONY: install-repos
 install-repos: check-helmfile-env ## Add all hyperfleet helm repos
-	$(call add-helm-repo,api,$(API_CHART_REF))
-	$(call add-helm-repo,sentinel,$(SENTINEL_CHART_REF))
-	$(call add-helm-repo,adapter,$(ADAPTER_CHART_REF))
+	$(call add-helm-repo,api,API_CHART_REF)
+	$(call add-helm-repo,sentinel,SENTINEL_CHART_REF)
+	$(call add-helm-repo,adapter,ADAPTER_CHART_REF)
 
 .PHONY: install-hyperfleet
 install-hyperfleet: validate-helmfile-config check-hyperfleet-namespace install-authorino-operator install-cert-manager install-envoy-gateway ## Install all HyperFleet components with mandatory request-path TLS
@@ -960,6 +1004,14 @@ validate-namespace-cleaner: check-helm ## Validate namespace-cleaner Helm chart 
 test-namespace-cleaner: check-jq ## Run the namespace-cleaner script against stub kubectl and curl
 	@./scripts/test-namespace-cleaner.sh
 
+.PHONY: test-chart-ref
+test-chart-ref: ## Verify CHART_REF defaulting and chart-ref precedence
+	@./scripts/test-chart-ref.sh
+
+.PHONY: print-chart-refs
+print-chart-refs: ## Print the resolved component chart refs for the current environment
+	@env | grep -E '^(API|SENTINEL|ADAPTER|APPLIER|DESIRE_STORE)_CHART_REF=' | sort
+
 .PHONY: ci-validate
 ci-validate: validate-terraform lint-helm lint-shellcheck validate-authorino ## Ci validate: validate terraform (all stacks) + lint helm + lint shellcheck + gateway Authorino templates
 
@@ -1046,6 +1098,7 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) validate-desire-delivery
 	$(MAKE) validate-tenant-claims
 	$(MAKE) validate-fixture-entities
+	$(MAKE) test-chart-ref
 
 .PHONY: health-check-desire-delivery
 health-check-desire-delivery: check-kubectl ## Verify desire delivery components (Redis + applier)
