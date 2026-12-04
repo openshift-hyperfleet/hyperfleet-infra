@@ -21,6 +21,7 @@ are deployed directly from `main`. See [CONTRIBUTING.md](CONTRIBUTING.md#release
 - The wristband lifetime is a value again: `authorino.policy.wristband.tokenDuration` (seconds, default 300, minimum 1) replaces the duration the Envoy Gateway rework had hardcoded in the AuthConfig.
 - The gateway chart's `authorino.wristbandHeader` sets the header the wristband leaves in: the default `authorization` keeps `Bearer <wristband>` over the caller's credential, and a custom name such as `x-wristband` carries the raw token and deletes the caller's `Authorization` header after authorization, which the Desire Store gateway uses (`x-wristband`). The custom header is only ever set by Authorino, so list it in `headers.strip`.
 - Wristband signing-key Secrets are labelled `hyperfleet.io/wristband-signing-key=<release>`, and the sweep only deletes the keys of its own release.
+- The `e2e-gcp` and `e2e-kind` environments no longer install the `hyperfleet-desire-store` release (HYPERFLEET-1979). Since the Postgres store backend (HYPERFLEET-1671) the service exits at startup without its PostgreSQL settings, which no environment provisions yet (HYPERFLEET-1828, and HYPERFLEET-1862 for e2e), so `helm upgrade --wait` timed out and failed the e2e setup. No e2e test uses the service; the remote adapters deliver through redis. The `kind` and `gcp` environments still install it and it crash-loops there until HYPERFLEET-1828.
 
 ### Added
 
