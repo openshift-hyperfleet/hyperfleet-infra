@@ -212,12 +212,17 @@ releases:
       - values/base-api.yaml.gotmpl
 
   # Desire Store API: the rebuildable desire transport the remote adapters
-  # write to and the appliers read from. Its data plane answers 404 until
-  # the Postgres store backend mounts (HYPERFLEET-1671); this deploys the
-  # service, its health and its config wiring.
+  # write to and the appliers read from. Since the Postgres store backend
+  # (HYPERFLEET-1671) the service exits at startup without its PostgreSQL
+  # settings, and no environment provisions the database yet (HYPERFLEET-1828;
+  # the e2e Postgres is HYPERFLEET-1862). The e2e environments leave it out
+  # until then: no e2e test uses it, the remote adapters deliver through
+  # redis. Keep the release in Helmfile state so an e2e apply removes a
+  # previously deployed one.
   - name: hyperfleet-desire-store
     namespace: {{ .Values.namespace }}
     chart: hyperfleet-desire-store/hyperfleet-desire-store
+    installed: {{ not $e2eEnvironment }}
     labels:
       component: desire-store
     values:
