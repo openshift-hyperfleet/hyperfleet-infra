@@ -1,7 +1,7 @@
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/fnproject/fdk-go v0.1.17 h1:ejFcjuN31J+AqC+J5vohQN441bg5U9GyWHBNpVfwnlc=
-github.com/fnproject/fdk-go v0.1.17/go.mod h1:txRgA8HlRMZJE1f/xCIXthIbui6/GMFdb1q6bN5/HHE=
+github.com/fnproject/fdk-go v0.1.30 h1:roPO3IwvNKC+s9kNFENUIDNRiMjpokIbZ+l5svLvJuE=
+github.com/fnproject/fdk-go v0.1.30/go.mod h1:xr0VaFsTMgIukOUN8w8XeZSOA/iGkMUEUrmOCZUJeyo=
 github.com/gofrs/flock v0.10.0 h1:SHMXenfaB03KbroETaCMtbBg3Yn29v4w1r+tgy4ff4k=
 github.com/gofrs/flock v0.10.0/go.mod h1:FirDy1Ing0mI2+kB6wk+vyyAH+e6xiE+EYA0jnzV9jc=
 github.com/oracle/oci-go-sdk/v65 v65.132.0 h1:p5OUSPfLlvKSZcTHIjC4AbQAU+5MdJ7fDP3SJJkoZ0A=
