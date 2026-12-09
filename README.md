@@ -498,6 +498,15 @@ by commas, and it cannot be empty: Authorino treats a selector it cannot parse a
 everything. The schema only requires a non-empty string; `make validate-authorino` checks
 both releases' real Helmfile renders for exactly their own selector and AuthConfig label.
 
+**Leader election.** Each release renders a Role and RoleBinding (`<authorino.name>-leader-election`)
+for its own Authorino's leader election, which the operator turns on only when `replicas` is above 1.
+The operator also creates a Role of its own, but with one fixed name
+(`authorino-leader-election-role`) per namespace, shared by every Authorino in it and
+garbage-collected with the one that created it. Lease election does not need it, because the
+operator's `authorino-manager-role` grants `leases`, so the release's own Role is defense in depth:
+uninstalling one gateway never changes the other's RBAC. `make validate-authorino` checks that both
+releases render their own.
+
 ### Gateway Authentication (Authorino)
 
 Every API request must have a valid identity before it reaches HyperFleet:

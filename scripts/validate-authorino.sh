@@ -667,6 +667,34 @@ collisions=$(comm -12 <(rendered_objects <<<"$first_out" | sort) <(rendered_obje
     echo "$collisions" >&2
     exit 1
 }
+# Each release owns the leader-election Role of its own Authorino, as defense in
+# depth. The operator's Role has one fixed name per namespace, is shared by every
+# Authorino in it and is garbage-collected with the one that created it.
+named_document() {
+    awk -v kind="$2" -v name="$3" '/^---$/ { doc++ } { docs[doc] = docs[doc] $0 "\n" }
+        END { for (i in docs) if (docs[i] ~ ("(^|\n)kind: " kind "\n") && docs[i] ~ ("\n  name: " name "\n")) printf "%s", docs[i] }' <<<"$1"
+}
+assert_leader_election_rbac() {
+    local which=$1 out=$2 authorino_name=$3 leader_role leader_binding role_ref
+    leader_role=$(named_document "$out" Role "${authorino_name}-leader-election")
+    assert_contains "$leader_role" 'coordination.k8s.io' \
+        "$which gateway: the Authorino leader-election Role does not grant coordination.k8s.io"
+    assert_contains "$leader_role" 'leases' \
+        "$which gateway: the Authorino leader-election Role does not grant leases"
+    leader_binding=$(named_document "$out" RoleBinding "${authorino_name}-leader-election")
+    role_ref=$(grep -A3 '^roleRef:' <<<"$leader_binding" || true)
+    assert_contains "$role_ref" "^  name: ${authorino_name}-leader-election\$" \
+        "$which gateway: the Authorino leader-election RoleBinding refers to a Role that is not its own"
+    assert_contains "$leader_binding" "^    name: ${authorino_name}-authorino\$" \
+        "$which gateway: the Authorino leader-election RoleBinding does not bind the ${authorino_name}-authorino ServiceAccount"
+    # The operator's own names belong to the operator, which owns and garbage-collects them.
+    assert_not_contains "$out" '^  name: authorino-leader-election-role$' \
+        "$which gateway: renders the operator's shared leader-election Role"
+    assert_not_contains "$out" "^  name: ${authorino_name}-authorino-leader-election\$" \
+        "$which gateway: renders the operator's leader-election RoleBinding"
+}
+assert_leader_election_rbac first "$first_out" authorino
+assert_leader_election_rbac second "$second_out" authorino-ds
 # The fleet AuthConfig: machine-only, on the Desire Store's shard, with the
 # dedicated TokenReview audience and its own signing key.
 second_authconfig=$(rendered_document "$second_out" AuthConfig)
