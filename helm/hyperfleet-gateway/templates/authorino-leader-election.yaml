@@ -1,0 +1,47 @@
+{{- $authorinoName := include "hyperfleet-gateway.authorinoName" . }}
+{{- $name := printf "%s-leader-election" $authorinoName }}
+# This release's own leader-election permission for its Authorino. The operator
+# creates one Role of the fixed name authorino-leader-election-role per namespace,
+# shared by every Authorino instance in it and owned by the instance that created
+# it, so deleting that instance garbage-collects a Role the others still reference.
+# Lease election itself does not need it: the operator's authorino-manager-role
+# grants leases. This Role and RoleBinding are defense in depth: they keep the
+# configmaps and events permissions with the release, named after the Authorino,
+# so no other release's install, upgrade or uninstall can remove them.
+# The rules are the operator's own (authorino-operator GetLeaderElectionRules);
+# check them again when AUTHORINO_OPERATOR_VERSION changes. The ServiceAccount name
+# is the operator's naming convention, as in _helpers.tpl.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps/status"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" . | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ printf "%s-authorino" $authorinoName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
