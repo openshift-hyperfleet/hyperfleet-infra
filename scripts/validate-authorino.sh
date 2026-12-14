@@ -825,6 +825,31 @@ plain_out=$(render_gateway --set upstream.tls=false)
 assert_not_contains "$plain_out" 'secretName: hyperfleet-api-server-cert' \
     'upstream.tls=false still renders the upstream serving Secret on the general shape'
 
+# extraServingCertificates issues one more serving certificate from the release CA
+# and the waiter holds dependants until its Secret exists.
+extra_json='extraServingCertificates=[{"host":"hyperfleet-api-postgresql","secretName":"hyperfleet-api-postgresql-tls"}]'
+extra_out=$(render_gateway --set-json "$extra_json")
+extra_count=$(grep -c '^kind: Certificate$' <<<"$extra_out" || true)
+[[ "$extra_count" -eq 5 ]] || {
+    echo "ERROR: extraServingCertificates should add exactly one Certificate, got $extra_count in total" >&2
+    exit 1
+}
+extra_cert=$(rendered_document "$extra_out" Certificate | awk -v n='  name: hyperfleet-api-postgresql' \
+    'BEGIN { RS = "---\n" } $0 ~ ("(^|\n)" n "\n") { printf "%s", $0 }')
+assert_contains "$extra_cert" 'secretName: hyperfleet-api-postgresql-tls' 'extra serving certificate Secret name'
+assert_contains "$extra_cert" '^    - hyperfleet-api-postgresql$' 'extra serving certificate short DNS name'
+assert_contains "$extra_cert" '^    - hyperfleet-api-postgresql.default.svc$' 'extra serving certificate .svc DNS name'
+assert_contains "$extra_cert" '^    - hyperfleet-api-postgresql.default.svc.cluster.local$' 'extra serving certificate cluster DNS name'
+assert_contains "$extra_cert" 'name: gw-hyperfleet-gateway-ca$' 'extra serving certificate is not issued from the release CA'
+assert_contains "$(rendered_document "$extra_out" Job)" 'certificate/hyperfleet-api-postgresql ' \
+    'the waiter does not wait on the extra serving certificate'
+assert_not_contains "$(render_gateway)" 'hyperfleet-api-postgresql' \
+    'extraServingCertificates renders by default'
+if render_gateway --set-json 'extraServingCertificates=[{"host":"hyperfleet-api-postgresql"}]' >/dev/null 2>&1; then
+    echo "ERROR: an extraServingCertificates entry without secretName was accepted" >&2
+    exit 1
+fi
+
 # The gateway renders the NetworkPolicy that admits its own Envoy pods to the pods
 # behind its upstream: the source selector is the Gateway's name and namespace, the
 # target is upstream.podSelector, and the port is upstream.port.

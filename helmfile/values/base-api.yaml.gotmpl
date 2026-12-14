@@ -61,6 +61,16 @@ extraVolumeMounts:
     mountPath: /etc/hyperfleet/gateway-ca
     readOnly: true
 
+{{- if .Values.embeddedPostgresTLS }}
+# Serve the certificate the hyperfleet-gateway release issues; secretName must
+# match values/api-gateway.yaml.gotmpl. The API verifies it with the Secret's ca.crt.
+database:
+  postgresql:
+    tls:
+      enabled: true
+      secretName: hyperfleet-api-postgresql-tls
+{{- end }}
+
 {{/* Match deployed adapters by plural for production and fixture entities alike.
      Render [] when none match: the API chart rejects null required_adapters. */}}
 {{- $fixtureEntities := .Values | get "fixtureEntities" (list) }}

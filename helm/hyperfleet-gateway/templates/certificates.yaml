@@ -118,3 +118,24 @@ spec:
     - {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
     - {{ printf "%s.%s.svc.cluster.local" .Values.upstream.host .Release.Namespace }}
 {{- end }}
+{{- range .Values.extraServingCertificates }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .host }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ .secretName }}
+  privateKey:
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $rootCAIssuerName }}
+    kind: Issuer
+    group: cert-manager.io
+  dnsNames:
+    - {{ .host }}
+    - {{ printf "%s.%s.svc" .host $.Release.Namespace }}
+    - {{ printf "%s.%s.svc.cluster.local" .host $.Release.Namespace }}
+{{- end }}

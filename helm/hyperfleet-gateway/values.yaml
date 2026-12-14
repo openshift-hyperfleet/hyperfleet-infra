@@ -38,6 +38,12 @@ upstream:
   # own selector.
   podSelector: {}
 
+# Serving certificates for other Services in the release namespace, issued from
+# this release's CA Issuer. Each covers the Service's three in-cluster DNS names.
+extraServingCertificates: []
+# - host: hyperfleet-api-postgresql
+#   secretName: hyperfleet-api-postgresql-tls
+
 envoyProxy:
   replicas: 2
   resources:

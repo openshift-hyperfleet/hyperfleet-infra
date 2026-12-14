@@ -1085,6 +1085,61 @@ validate-tenant-claims: check-helm check-helmfile ## Validate that tenant claims
 		|| { echo "ERROR: the onprem org_id claim is not rendered"; exit 1; }; \
 	echo "OK: tenant claims rendered into the API ConfigMap"
 
+# gcp and e2e-gcp: the built-in PostgreSQL serves a namespace-CA certificate and the
+# API connects at verify-full. kind and e2e-kind keep the dev opt-down (ADR-0033).
+# An API chart without database.postgresql.tls keeps the opt-down: a stale API_CHART_REF.
+.PHONY: validate-embedded-postgres-tls
+validate-embedded-postgres-tls: check-helm check-helmfile ## Validate the embedded PostgreSQL TLS render (verify-full on GKE, dev opt-down on kind)
+	@echo "Validating embedded PostgreSQL TLS render..."
+	@set -eu; \
+	generated=$$(mktemp -d); \
+	trap 'rm -rf "$$generated"' EXIT; \
+	namespace_prefix=hf-validate; \
+	scripts/prepare-helmfile-render-inputs.sh --generated-dir "$$generated" \
+		--rabbitmq-namespace "$$namespace_prefix-kind"; \
+	export GENERATED_RABBITMQ_DIR="$$generated/rabbitmq" GENERATED_DIR="$$generated/terraform"; \
+	extract_doc() { \
+		awk -v kind="$$1" -v name="$$2" ' \
+			/^---/ { if (kind_seen && name_seen) printf "%s", doc; doc = ""; kind_seen = 0; name_seen = 0; next } \
+			{ doc = doc $$0 "\n" } \
+			$$0 == "kind: " kind { kind_seen = 1 } \
+			$$0 == "  name: " name { name_seen = 1 } \
+			END { if (kind_seen && name_seen) printf "%s", doc }'; \
+	}; \
+	NAMESPACE=$$namespace_prefix RUN_ID=$$namespace_prefix OIDC_ISSUER_MODE=mock OIDC_ISSUER_URL= helmfile -f helmfile/helmfile.yaml.gotmpl -e e2e-kind repos >/dev/null \
+		|| { echo "ERROR: Helmfile repository setup failed"; exit 1; }; \
+	for env in e2e-kind e2e-gcp kind gcp; do \
+		ns=$$namespace_prefix-$$env; \
+		mode=mock; url=; \
+		if [ "$$env" = gcp ]; then mode=external; url=https://issuer.invalid; fi; \
+		export NAMESPACE=$$ns RUN_ID=$$ns OIDC_ISSUER_MODE=$$mode OIDC_ISSUER_URL=$$url; \
+		out=$$(helmfile -f helmfile/helmfile.yaml.gotmpl -e $$env -l name=hyperfleet-api -l name=hyperfleet-gateway template --skip-deps) \
+			|| { echo "ERROR: Helmfile embedded PostgreSQL TLS template failed for $$env"; exit 1; }; \
+		config=$$(echo "$$out" | extract_doc ConfigMap hyperfleet-api-config); \
+		certificate=$$(echo "$$out" | extract_doc Certificate hyperfleet-api-postgresql); \
+		case $$env in \
+		*gcp) \
+			echo "$$config" | grep -Eq '^ +mode: verify-full$$' \
+				|| { echo "ERROR ($$env): the API does not connect at verify-full; is API_CHART_REF stale (a chart without database.postgresql.tls)?"; exit 1; }; \
+			echo "$$config" | grep -Eq '^ +dev_opt_down: false$$' \
+				|| { echo "ERROR ($$env): the API config still sets dev_opt_down"; exit 1; }; \
+			deployment=$$(echo "$$out" | extract_doc Deployment hyperfleet-api-postgresql); \
+			echo "$$deployment" | grep -q 'ssl=on' \
+				|| { echo "ERROR ($$env): PostgreSQL does not start with ssl=on"; exit 1; }; \
+			echo "$$deployment" | grep -Eq '^ +secretName: hyperfleet-api-postgresql-tls$$' \
+				|| { echo "ERROR ($$env): PostgreSQL does not serve the Secret hyperfleet-api-postgresql-tls"; exit 1; }; \
+			echo "$$certificate" | grep -Eq '^  secretName: hyperfleet-api-postgresql-tls$$' \
+				|| { echo "ERROR ($$env): the gateway release does not issue the Certificate hyperfleet-api-postgresql into hyperfleet-api-postgresql-tls"; exit 1; }; \
+			echo "OK: $$env serves the issued certificate and the API verifies it";; \
+		*) \
+			echo "$$config" | grep -Eq '^ +dev_opt_down: true$$' \
+				|| { echo "ERROR ($$env): the dev opt-down is not rendered"; exit 1; }; \
+			[ -z "$$certificate" ] \
+				|| { echo "ERROR ($$env): a PostgreSQL Certificate is issued although the environment keeps the dev opt-down"; exit 1; }; \
+			echo "OK: $$env keeps the dev opt-down";; \
+		esac; \
+	done
+
 .PHONY: validate-fixture-entities
 validate-fixture-entities: check-helmfile ## Validate E2E fixture entities, Sentinels and non-E2E isolation
 	@./scripts/validate-fixture-entities.sh
@@ -1097,6 +1152,7 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) test-namespace-cleaner
 	$(MAKE) validate-desire-delivery
 	$(MAKE) validate-tenant-claims
+	$(MAKE) validate-embedded-postgres-tls
 	$(MAKE) validate-fixture-entities
 	$(MAKE) test-chart-ref
 
