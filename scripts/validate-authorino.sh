@@ -845,10 +845,18 @@ assert_contains "$(rendered_document "$extra_out" Job)" 'certificate/hyperfleet-
     'the waiter does not wait on the extra serving certificate'
 assert_not_contains "$(render_gateway)" 'hyperfleet-api-postgresql' \
     'extraServingCertificates renders by default'
-if render_gateway --set-json 'extraServingCertificates=[{"host":"hyperfleet-api-postgresql"}]' >/dev/null 2>&1; then
-    echo "ERROR: an extraServingCertificates entry without secretName was accepted" >&2
-    exit 1
-fi
+for invalid in \
+    '[{"host":"db"}]' \
+    '[{"host":"bad_host","secretName":"db-tls"}]' \
+    '[{"host":"db","secretName":"bad name"}]' \
+    '[{"host":"db","secretName":"shared"},{"host":"other","secretName":"shared"}]' \
+    '[{"host":"db","secretName":"gw-hyperfleet-gateway-ca-cert"}]' \
+    '[{"host":"db","secretName":"hyperfleet-api-server-cert"}]'; do
+    if render_gateway --set-json "extraServingCertificates=$invalid" >/dev/null 2>&1; then
+        echo "ERROR: accepted invalid extraServingCertificates: $invalid" >&2
+        exit 1
+    fi
+done
 
 # The gateway renders the NetworkPolicy that admits its own Envoy pods to the pods
 # behind its upstream: the source selector is the Gateway's name and namespace, the
