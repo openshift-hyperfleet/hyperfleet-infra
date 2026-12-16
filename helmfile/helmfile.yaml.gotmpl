@@ -33,6 +33,9 @@ values:
   # TokenReview audience shared by gateway AuthConfig and adapter/sentinel clients.
   - machineIdentityAudience: hyperfleet-api
   - additionalMachineServiceAccounts: []
+  # Built-in PostgreSQL serves a namespace-CA certificate; the API connects at verify-full.
+  # Off by default (kind keeps ADR-0033's dev opt-down); the GKE environments turn it on.
+  - embeddedPostgresTLS: false
   # Extra ServiceAccounts allowed to call the Desire Store. Empty by default; the
   # e2e environments add their test runner (environments/e2e-authentication.yaml.gotmpl).
   # Adapters are already allowed whenever they are marked desireStoreClient: true.
@@ -57,7 +60,8 @@ values:
 environments:
   e2e-gcp:
     values:
-      - projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
+      - embeddedPostgresTLS: true
+        projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
         brokerType: googlepubsub
         gatewayServiceType: {{ env "GATEWAY_SERVICE_TYPE" | default "LoadBalancer" }}
         runId: {{ env "RUN_ID" | quote }}
@@ -85,7 +89,8 @@ environments:
       - environments/kind/gateway-configs.yaml.gotmpl
   gcp:
     values:
-      - projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
+      - embeddedPostgresTLS: true
+        projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
         brokerType: googlepubsub
         gatewayServiceType: {{ env "GATEWAY_SERVICE_TYPE" | default "LoadBalancer" }}
       - environments/gcp/adapter-configs.yaml.gotmpl

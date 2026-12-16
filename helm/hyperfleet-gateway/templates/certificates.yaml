@@ -118,3 +118,38 @@ spec:
     - {{ printf "%s.%s.svc" .Values.upstream.host .Release.Namespace }}
     - {{ printf "%s.%s.svc.cluster.local" .Values.upstream.host .Release.Namespace }}
 {{- end }}
+{{- $certificateNames := dict $rootCACertificateName true $authorinoAuthorizationServiceName true $authorinoOIDCServiceName true }}
+{{- $secretNames := dict $rootCASecretName true (include "hyperfleet-gateway.authorinoAuthorizationTLSSecretName" .) true (include "hyperfleet-gateway.authorinoOIDCTLSSecretName" .) true }}
+{{- if .Values.upstream.tls }}
+{{- $_ := set $secretNames (include "hyperfleet-gateway.upstreamTLSSecretName" .) true }}
+{{- $_ := set $certificateNames .Values.upstream.host true }}
+{{- end }}
+{{- range .Values.extraServingCertificates }}
+{{- if hasKey $certificateNames .host }}
+{{- fail (printf "Duplicate Certificate name %q in extraServingCertificates" .host) }}
+{{- end }}
+{{- if hasKey $secretNames .secretName }}
+{{- fail (printf "Duplicate Certificate Secret name %q in extraServingCertificates" .secretName) }}
+{{- end }}
+{{- $_ := set $secretNames .secretName true }}
+{{- $_ := set $certificateNames .host true }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ .host }}
+  labels:
+    {{- include "hyperfleet-gateway.labels" $ | nindent 4 }}
+spec:
+  secretName: {{ .secretName }}
+  privateKey:
+    rotationPolicy: Always
+  issuerRef:
+    name: {{ $rootCAIssuerName }}
+    kind: Issuer
+    group: cert-manager.io
+  dnsNames:
+    - {{ .host }}
+    - {{ printf "%s.%s.svc" .host $.Release.Namespace }}
+    - {{ printf "%s.%s.svc.cluster.local" .host $.Release.Namespace }}
+{{- end }}

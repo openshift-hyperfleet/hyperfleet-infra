@@ -62,6 +62,8 @@ The OCI external-dns addon is disabled by default. It uses instance principals o
 
 `HELMFILE_ENV` defaults to `gcp` if not set.
 
+In `gcp` and `e2e-gcp`, the API's built-in PostgreSQL serves a certificate from the namespace CA. The `hyperfleet-gateway` release issues it with cert-manager. The API connects at `sslmode=verify-full` with that Secret's `ca.crt`. `kind` and `e2e-kind` keep the chart's dev opt-down (ADR-0033). The server still accepts plaintext connections: only the clients enforce TLS. After a renewal, the API chart's `tls-reload` container reloads PostgreSQL without a restart.
+
 ### E2E fixture entities
 
 `e2e-kind` and `e2e-gcp` load `fixtureEntities` from
@@ -284,10 +286,11 @@ Every `e2e-<19 digits>` name in `hcm-hyperfleet` belongs to
 
 | Target | Description |
 | -------- | ------------- |
-| `make ci-dry-run` | `ci-validate` + `test-terraform-network-policy` + `validate-network-policies` + `validate-namespace-cleaner` + `test-namespace-cleaner` + `validate-desire-delivery` + `validate-fixture-entities` |
+| `make ci-dry-run` | `ci-validate` + `test-terraform-network-policy` + `validate-network-policies` + `validate-namespace-cleaner` + `test-namespace-cleaner` + `validate-desire-delivery` + `validate-embedded-postgres-tls` + `validate-fixture-entities` |
 | `make test-namespace-cleaner` | Run the namespace-cleaner script against stub `kubectl` and `curl`; check that orphans of deleted E2E run namespaces are deleted and that live, Terminating and non-E2E resources are kept (part of `ci-dry-run`) |
 | `make validate-fixture-entities` | Render API, Sentinel and gateway configuration for every environment; check fixture isolation, entity metadata, adapter matching and Sentinel owner references (part of `ci-dry-run`) |
 | `make validate-desire-delivery` | Render the remote adapters (the `desire-store-client` releases), Redis and the applier for every environment; fail if a remote adapter transport is not remote with `target_cluster` set to the namespace, or if the Redis NetworkPolicy does not admit the adapter (part of `ci-dry-run`) |
+| `make validate-embedded-postgres-tls` | Render the API and gateway releases for every environment; fail if `gcp` or `e2e-gcp` does not serve and verify the issued `hyperfleet-api-postgresql-tls` certificate, or if `kind` or `e2e-kind` loses the dev opt-down. Also catches a stale `API_CHART_REF` (part of `ci-dry-run`) |
 | `make ci-test` | `install-terraform` + `get-credentials` + `install-priority-classes` + `install-desire-delivery` + `health-check-desire-delivery`. Run with `HELMFILE_ENV=e2e-gcp`: the default `gcp` needs Terraform-generated values |
 | `make ci-cleanup` | `uninstall-desire-delivery` + `destroy-terraform`. Run with `HELMFILE_ENV=e2e-gcp`, like `ci-test` |
 | `make ci-tf-env CI_ID=<id>` | Render `envs/gke/ci-<id>.tfvars` and `.tfbackend` for an ephemeral CI cluster from `ci.tfvars.template` and `ci.tfbackend.template` |
