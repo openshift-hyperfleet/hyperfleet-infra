@@ -24,6 +24,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - --source=service
+            - --namespace={{ .Release.Namespace }}
             - --provider=oci
             - --oci-auth-instance-principal
             - --oci-compartment-ocid={{ required "oci.compartmentId is required" .Values.oci.compartmentId }}

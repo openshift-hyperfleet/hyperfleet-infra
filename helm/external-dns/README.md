@@ -1,6 +1,6 @@
 # OCI ExternalDNS chart
 
-This chart deploys [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) with the OCI provider. It discovers Kubernetes Services and manages records in an OCI DNS zone using instance-principal authentication from OKE worker nodes.
+This chart deploys [ExternalDNS](https://github.com/kubernetes-sigs/external-dns) with the OCI provider. It discovers annotated Kubernetes Services in its release namespace and manages records in an OCI DNS zone using instance-principal authentication from OKE worker nodes.
 
 The chart is normally installed through Helmfile when `EXTERNAL_DNS_ENABLED=true`; it is disabled by default.
 
@@ -13,6 +13,17 @@ The chart is normally installed through Helmfile when `EXTERNAL_DNS_ENABLED=true
 | `txtOwnerId` | Unique owner ID for TXT registry records. |
 
 The chart uses OCI instance-principal authentication and does not require an OCI credentials Secret. Records use the `upsert-only` policy and TXT ownership tracking.
+
+## Namespace scope and RBAC
+
+ExternalDNS runs with `--namespace` set to the Helm release namespace. It publishes records only for annotated Services in that namespace and ignores annotated Services in all other namespaces. Helmfile installs this chart and the gateway in the same namespace (`NAMESPACE`).
+
+| Scope | Objects | Access |
+| ----- | ------- | ------ |
+| Release namespace | Role, RoleBinding | `get`, `list`, `watch` on Services, Pods and EndpointSlices |
+| Cluster | ClusterRole, ClusterRoleBinding | `list`, `watch` on Nodes |
+
+Nodes are cluster-scoped. ExternalDNS loads them at startup to resolve NodePort Services and does not start without this access.
 
 ## Enable through Helmfile
 
