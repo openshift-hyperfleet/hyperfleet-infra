@@ -23,7 +23,7 @@ ExternalDNS runs with `--namespace` set to the Helm release namespace. It publis
 | Release namespace | Role, RoleBinding | `get`, `list`, `watch` on Services, Pods and EndpointSlices |
 | Cluster | ClusterRole, ClusterRoleBinding | `list`, `watch` on Nodes |
 
-Nodes are cluster-scoped. ExternalDNS loads them at startup to resolve NodePort Services and does not start without this access.
+Nodes are cluster-scoped. ExternalDNS loads them at startup to resolve NodePort Services. Without this access it logs Node permission errors, publishes no records and exits about a minute after start.
 
 ## Enable through Helmfile
 
