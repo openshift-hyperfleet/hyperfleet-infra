@@ -4,7 +4,7 @@ go 1.26.5
 
 require (
 	github.com/fnproject/fdk-go v0.1.30
-	github.com/oracle/oci-go-sdk/v65 v65.133.0
+	github.com/oracle/oci-go-sdk/v65 v65.134.0
 )
 
 require (
