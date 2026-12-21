@@ -1,0 +1,6 @@
+apiVersion: v2
+name: hyperfleet-postgresql
+description: Shared development PostgreSQL for HyperFleet environments
+type: application
+version: 0.1.0
+appVersion: "14.25"

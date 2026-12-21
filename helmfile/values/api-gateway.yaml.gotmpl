@@ -34,13 +34,10 @@ upstream:
     app.kubernetes.io/instance: hyperfleet-api
     app.kubernetes.io/component: api
 
-{{- if .Values.embeddedPostgresTLS }}
-# Server certificate of the API chart's built-in PostgreSQL. host is that chart's
-# Service `<fullname>-postgresql`; secretName must match values/base-api.yaml.gotmpl.
+# The shared PostgreSQL server certificate is issued by the gateway's internal CA.
 extraServingCertificates:
-  - host: hyperfleet-api-postgresql
-    secretName: hyperfleet-api-postgresql-tls
-{{- end }}
+  - host: hyperfleet-postgresql
+    secretName: hyperfleet-postgresql-tls
 
 # What only Authorino may set: the identity and tenant headers of both models.
 headers:
