@@ -3,7 +3,7 @@ module github.com/openshift-hyperfleet/hyperfleet-infra/functions/oci-ci-sweep
 go 1.26.5
 
 require (
-	github.com/fnproject/fdk-go v0.1.30
+	github.com/fnproject/fdk-go v0.1.31
 	github.com/oracle/oci-go-sdk/v65 v65.133.0
 )
 
