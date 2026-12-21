@@ -11,6 +11,23 @@ image:
   tag: {{ env "DESIRE_STORE_IMAGE_TAG" | default "dev" | quote }}
   pullPolicy: {{ env "IMAGE_PULL_POLICY" | default "Always" }}
 
+database:
+  secretName: hyperfleet-desire-store-db
+  migrationSecretName: hyperfleet-desire-store-migrate
+  devOptDown: false
+
+extraVolumes:
+  - name: wristband-ca
+    secret:
+      secretName: desire-store-gateway-ca-cert
+      items:
+        - key: ca.crt
+          path: ca.crt
+extraVolumeMounts:
+  - name: wristband-ca
+    mountPath: /etc/hyperfleet/wristband-ca
+    readOnly: true
+
 {{ if eq (env "OBSERVABILITY_ENABLED" | default "false") "true" }}
 monitoring:
   serviceMonitor:
@@ -25,19 +42,16 @@ config:
   # The wristband claim that carries the caller's partition. The Desire Store
   # gateway's AuthConfigs issue it.
   partitionClaim: hf_partition
-  # Connection pool size of the Postgres store. Nothing reads it until the
-  # store backend mounts (HYPERFLEET-1671).
-  dbMaxConcurrency: 10
+  # The database allows 20 connections, leaving headroom for rollout overlap.
+  dbMaxConcurrency: 5
   # hf_identity of the centralized sweeper. Provisional: the sweeper's own
-  # deployment decides the real ServiceAccount name; nothing reads this until
-  # the data plane mounts.
+  # deployment decides the real ServiceAccount name.
   sweeperIdentity: {{ printf "system:serviceaccount:%s:hyperfleet-desire-store-sweeper" .Release.Namespace | quote }}
   wristband:
     # The Wristbands the Desire Store gateway's dedicated Authorino issues:
     # its OIDC endpoint and the fleet AuthConfig name (authorino.authConfigName
-    # in desire-store-gateway.yaml.gotmpl). Nothing fetches the JWKS until the
-    # data plane mounts (HYPERFLEET-1671). The CA stays the system trust store,
-    # not the gateway's internal CA.
+    # in desire-store-gateway.yaml.gotmpl).
     issuer: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband" .Release.Namespace .Release.Namespace | quote }}
     audience: hyperfleet-desire-store
     jwksUrl: {{ printf "https://authorino-ds-authorino-oidc.%s.svc:8083/%s/desire-store-policy/wristband/.well-known/openid-connect/certs" .Release.Namespace .Release.Namespace | quote }}
+    jwksCaFile: /etc/hyperfleet/wristband-ca/ca.crt

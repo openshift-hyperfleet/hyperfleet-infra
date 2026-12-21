@@ -38,19 +38,3 @@ networkPolicies:
         ports:
           - protocol: TCP
             port: 9090
-
-  - name: hyperfleet-api-postgres-ingress
-    podSelector:
-      app.kubernetes.io/name: "{{ .Values.apiNameLabel }}"
-      app.kubernetes.io/instance: "{{ .Values.apiInstanceLabel }}"
-      app.kubernetes.io/component: postgresql
-    ingress:
-      - from:
-          - podSelector:
-              matchLabels:
-                app.kubernetes.io/name: "{{ .Values.apiNameLabel }}"
-                app.kubernetes.io/instance: "{{ .Values.apiInstanceLabel }}"
-                app.kubernetes.io/component: api
-        ports:
-          - protocol: TCP
-            port: 5432

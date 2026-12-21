@@ -479,12 +479,12 @@ rotate-wristband-key: validate-helmfile-config check-jq ## Rotate the API gatewa
 	@./scripts/rotate-wristband-key.sh
 
 .PHONY: install-api
-install-api: install-gateway ## Install HyperFleet API with its gateway prerequisite
-	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api apply
+install-api: install-gateway ## Install HyperFleet API with its gateway and database prerequisites
+	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api apply --include-needs
 
 .PHONY: install-desire-store
-install-desire-store: validate-helmfile-config ## Install the Desire Store API service
-	helmfile apply -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=desire-store
+install-desire-store: install-gateway ## Install the Desire Store API service and database prerequisites
+	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=desire-store apply --include-needs
 
 .PHONY: register-desire-store-cluster
 register-desire-store-cluster: check-kubectl ## Register a Desire Store cluster partition (PARTITION=<dns-label> SERVICE_ACCOUNT=system:serviceaccount:<ns>:<name>)
@@ -942,8 +942,9 @@ validate-network-policies: check-helm ## Validate network-policies Helm chart re
 		|| { echo "ERROR: network-policies chart failed to render"; exit 1; }; \
 	echo "$$out" | grep -q "name: hyperfleet-api-ingress" \
 		|| { echo "ERROR: hyperfleet-api-ingress NetworkPolicy not rendered"; exit 1; }; \
-	echo "$$out" | grep -q "name: hyperfleet-api-postgres-ingress" \
-		|| { echo "ERROR: hyperfleet-api-postgres-ingress NetworkPolicy not rendered"; exit 1; }; \
+	if echo "$$out" | grep -q "name: hyperfleet-api-postgres-ingress"; then \
+		echo "ERROR: PostgreSQL ingress must be owned by the PostgreSQL chart"; exit 1; \
+	fi; \
 	if echo "$$out" | grep -q "gateway.envoyproxy.io"; then \
 		echo "ERROR: network-policies must not name the gateway: the hyperfleet-gateway chart renders the gateway-to-upstream policy"; exit 1; \
 	fi; \
@@ -1085,12 +1086,10 @@ validate-tenant-claims: check-helm check-helmfile ## Validate that tenant claims
 		|| { echo "ERROR: the onprem org_id claim is not rendered"; exit 1; }; \
 	echo "OK: tenant claims rendered into the API ConfigMap"
 
-# gcp and e2e-gcp: the built-in PostgreSQL serves a namespace-CA certificate and the
-# API connects at verify-full. kind and e2e-kind keep the dev opt-down (ADR-0033).
-# An API chart without database.postgresql.tls keeps the opt-down: a stale API_CHART_REF.
+# Every environment uses the infra-owned PostgreSQL server with verified TLS.
 .PHONY: validate-embedded-postgres-tls
-validate-embedded-postgres-tls: check-helm check-helmfile ## Validate the embedded PostgreSQL TLS render (verify-full on GKE, dev opt-down on kind)
-	@echo "Validating embedded PostgreSQL TLS render..."
+validate-embedded-postgres-tls: check-helm check-helmfile ## Validate shared PostgreSQL TLS and API database wiring in every environment
+	@echo "Validating shared PostgreSQL TLS render..."
 	@set -eu; \
 	generated=$$(mktemp -d); \
 	trap 'rm -rf "$$generated"' EXIT; \
@@ -1113,36 +1112,33 @@ validate-embedded-postgres-tls: check-helm check-helmfile ## Validate the embedd
 		mode=mock; url=; \
 		if [ "$$env" = gcp ]; then mode=external; url=https://issuer.invalid; fi; \
 		export NAMESPACE=$$ns RUN_ID=$$ns OIDC_ISSUER_MODE=$$mode OIDC_ISSUER_URL=$$url; \
-		out=$$(helmfile -f helmfile/helmfile.yaml.gotmpl -e $$env -l name=hyperfleet-api -l name=hyperfleet-gateway template --skip-deps) \
-			|| { echo "ERROR: Helmfile embedded PostgreSQL TLS template failed for $$env"; exit 1; }; \
-		config=$$(echo "$$out" | extract_doc ConfigMap hyperfleet-api-config); \
-		certificate=$$(echo "$$out" | extract_doc Certificate hyperfleet-api-postgresql); \
-		case $$env in \
-		*gcp) \
-			echo "$$config" | grep -Eq '^ +mode: verify-full$$' \
-				|| { echo "ERROR ($$env): the API does not connect at verify-full; is API_CHART_REF stale (a chart without database.postgresql.tls)?"; exit 1; }; \
-			echo "$$config" | grep -Eq '^ +dev_opt_down: false$$' \
-				|| { echo "ERROR ($$env): the API config still sets dev_opt_down"; exit 1; }; \
-			deployment=$$(echo "$$out" | extract_doc Deployment hyperfleet-api-postgresql); \
-			echo "$$deployment" | grep -q 'ssl=on' \
-				|| { echo "ERROR ($$env): PostgreSQL does not start with ssl=on"; exit 1; }; \
-			echo "$$deployment" | grep -Eq '^ +secretName: hyperfleet-api-postgresql-tls$$' \
-				|| { echo "ERROR ($$env): PostgreSQL does not serve the Secret hyperfleet-api-postgresql-tls"; exit 1; }; \
-			echo "$$certificate" | grep -Eq '^  secretName: hyperfleet-api-postgresql-tls$$' \
-				|| { echo "ERROR ($$env): the gateway release does not issue the Certificate hyperfleet-api-postgresql into hyperfleet-api-postgresql-tls"; exit 1; }; \
-			echo "OK: $$env serves the issued certificate and the API verifies it";; \
-		*) \
-			echo "$$config" | grep -Eq '^ +dev_opt_down: true$$' \
-				|| { echo "ERROR ($$env): the dev opt-down is not rendered"; exit 1; }; \
-			[ -z "$$certificate" ] \
-				|| { echo "ERROR ($$env): a PostgreSQL Certificate is issued although the environment keeps the dev opt-down"; exit 1; }; \
-			echo "OK: $$env keeps the dev opt-down";; \
-		esac; \
-	done
+		out=$$(helmfile -f helmfile/helmfile.yaml.gotmpl -e $$env -l name=hyperfleet-api -l name=hyperfleet-gateway -l name=hyperfleet-postgresql template --skip-deps) \
+			|| { echo "ERROR: Helmfile PostgreSQL TLS template failed for $$env"; exit 1; }; \
+		config=$$(printf '%s\n' "$$out" | extract_doc ConfigMap hyperfleet-api-config); \
+		echo "$$config" | grep -Eq '^ +mode: verify-full$$' \
+			|| { echo "ERROR ($$env): the API must verify PostgreSQL TLS"; exit 1; }; \
+		echo "$$config" | grep -Eq '^ +dev_opt_down: false$$' \
+			|| { echo "ERROR ($$env): the API config must not enable the database TLS opt-down"; exit 1; }; \
+		[ -z "$$(printf '%s\n' "$$out" | extract_doc Deployment hyperfleet-api-postgresql)" ] \
+			|| { echo "ERROR ($$env): the API still renders its embedded PostgreSQL"; exit 1; }; \
+		deployment=$$(printf '%s\n' "$$out" | extract_doc Deployment hyperfleet-postgresql); \
+		echo "$$deployment" | grep -q 'ssl=on' \
+			|| { echo "ERROR ($$env): shared PostgreSQL does not enable TLS"; exit 1; }; \
+		echo "$$deployment" | grep -q 'name: tls-reload' \
+			|| { echo "ERROR ($$env): shared PostgreSQL TLS reload sidecar is missing"; exit 1; }; \
+		certificate=$$(printf '%s\n' "$$out" | extract_doc Certificate hyperfleet-postgresql); \
+		echo "$$certificate" | grep -Eq '^  secretName: hyperfleet-postgresql-tls$$' \
+			|| { echo "ERROR ($$env): shared PostgreSQL certificate is missing"; exit 1; }; \
+		echo "OK: $$env uses shared PostgreSQL with verified TLS"; \
+	 done
 
 .PHONY: validate-fixture-entities
 validate-fixture-entities: check-helmfile ## Validate E2E fixture entities, Sentinels and non-E2E isolation
 	@./scripts/validate-fixture-entities.sh
+
+.PHONY: validate-postgres-wiring
+validate-postgres-wiring: check-helmfile ## Validate shared PostgreSQL wiring in every Helmfile environment
+	@bash scripts/validate-postgres-wiring.sh
 
 .PHONY: ci-dry-run
 ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + validate chart rendering + test the namespace-cleaner script
@@ -1154,6 +1150,7 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) validate-tenant-claims
 	$(MAKE) validate-embedded-postgres-tls
 	$(MAKE) validate-fixture-entities
+	$(MAKE) validate-postgres-wiring
 	$(MAKE) test-chart-ref
 
 .PHONY: health-check-desire-delivery

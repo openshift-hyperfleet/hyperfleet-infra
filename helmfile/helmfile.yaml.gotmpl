@@ -33,9 +33,11 @@ values:
   # TokenReview audience shared by gateway AuthConfig and adapter/sentinel clients.
   - machineIdentityAudience: hyperfleet-api
   - additionalMachineServiceAccounts: []
-  # Built-in PostgreSQL serves a namespace-CA certificate; the API connects at verify-full.
-  # Off by default (kind keeps ADR-0033's dev opt-down); the GKE environments turn it on.
-  - embeddedPostgresTLS: false
+  - postgres:
+      persistence:
+        enabled: false
+        size: 1Gi
+        storageClass: ""
   # Extra ServiceAccounts allowed to call the Desire Store. Empty by default; the
   # e2e environments add their test runner (environments/e2e-authentication.yaml.gotmpl).
   # Adapters are already allowed whenever they are marked desireStoreClient: true.
@@ -60,8 +62,7 @@ values:
 environments:
   e2e-gcp:
     values:
-      - embeddedPostgresTLS: true
-        projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
+      - projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
         brokerType: googlepubsub
         gatewayServiceType: {{ env "GATEWAY_SERVICE_TYPE" | default "LoadBalancer" }}
         runId: {{ env "RUN_ID" | quote }}
@@ -89,8 +90,7 @@ environments:
       - environments/kind/gateway-configs.yaml.gotmpl
   gcp:
     values:
-      - embeddedPostgresTLS: true
-        projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
+      - projectId: {{ env "PROJECT_ID" | default "hcm-hyperfleet" }}
         brokerType: googlepubsub
         gatewayServiceType: {{ env "GATEWAY_SERVICE_TYPE" | default "LoadBalancer" }}
       - environments/gcp/adapter-configs.yaml.gotmpl
@@ -211,23 +211,21 @@ releases:
     # It must exist before the API mounts its serving certificate and CA bundle.
     needs:
       - hyperfleet-gateway
+      - hyperfleet-postgresql
     labels:
       component: api
     values:
       - values/base-api.yaml.gotmpl
 
-  # Desire Store API: the rebuildable desire transport the remote adapters
-  # write to and the appliers read from. Since the Postgres store backend
-  # (HYPERFLEET-1671) the service exits at startup without its PostgreSQL
-  # settings, and no environment provisions the database yet (HYPERFLEET-1828;
-  # the e2e Postgres is HYPERFLEET-1862). The e2e environments leave it out
-  # until then: no e2e test uses it, the remote adapters deliver through
-  # redis. Keep the release in Helmfile state so an e2e apply removes a
-  # previously deployed one.
+  # PostgreSQL backs the Desire Store independently of the Redis delivery path.
   - name: hyperfleet-desire-store
     namespace: {{ .Values.namespace }}
     chart: hyperfleet-desire-store/hyperfleet-desire-store
-    installed: {{ not $e2eEnvironment }}
+    needs:
+      - hyperfleet-api
+      - network-policies
+      - desire-store-gateway
+      - hyperfleet-postgresql
     labels:
       component: desire-store
     values:
@@ -243,6 +241,26 @@ releases:
       - serviceAccount:
           create: {{ $e2eEnvironment }}
           name: "hyperfleet-e2e-runner"
+
+  - name: hyperfleet-postgresql
+    namespace: {{ .Values.namespace }}
+    chart: ../helm/hyperfleet-postgresql
+    needs:
+      - hyperfleet-gateway
+    hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: bash
+        args:
+          - ../scripts/provision-postgres-secrets.sh
+          - {{ .Values.namespace | quote }}
+    labels:
+      component: postgresql
+    values:
+      - persistence:
+          enabled: {{ .Values.postgres.persistence.enabled }}
+          size: {{ .Values.postgres.persistence.size | quote }}
+          storageClass: {{ .Values.postgres.persistence.storageClass | quote }}
 
 {{ range .Values.gateways }}
   - name: {{ .name }}
