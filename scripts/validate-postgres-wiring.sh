@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+has_dag_dependency() {
+  awk -v release="$NAMESPACE/$1" -v dependency="$NAMESPACE/$2" '
+    $2 == release {
+      for (i = 3; i <= NF; i++) {
+        sub(/,$/, "", $i)
+        if ($i == dependency) found = 1
+      }
+    }
+    END { exit !found }
+  '
+}
+
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 scripts/prepare-helmfile-render-inputs.sh --generated-dir "$tmp/generated" \
@@ -21,8 +33,14 @@ for environment in kind gcp e2e-kind e2e-gcp; do
   helmfile "${state[@]}" -e "$environment" build > "$tmp/state"
   grep -q 'provision-postgres-secrets.sh' "$tmp/state"
   helmfile "${state[@]}" -e "$environment" show-dag > "$tmp/dag"
-  grep -q 'hyperfleet-gateway.*hyperfleet-postgresql\|hyperfleet-postgresql.*hyperfleet-gateway' "$tmp/dag"
-  grep -q 'hyperfleet-postgresql.*hyperfleet-api\|hyperfleet-api.*hyperfleet-postgresql' "$tmp/dag"
+  has_dag_dependency hyperfleet-postgresql hyperfleet-gateway < "$tmp/dag" || {
+    echo "ERROR: $environment PostgreSQL must depend on the gateway" >&2
+    exit 1
+  }
+  has_dag_dependency hyperfleet-api hyperfleet-postgresql < "$tmp/dag" || {
+    echo "ERROR: $environment API must depend on PostgreSQL" >&2
+    exit 1
+  }
 
   helmfile "${state[@]}" -e "$environment" -l name=hyperfleet-api template --skip-deps > "$tmp/api"
   grep -q 'secretName: hyperfleet-api-db' "$tmp/api"
