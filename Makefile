@@ -471,7 +471,7 @@ switch-tenant-model: validate-helmfile-config install-authorino-operator ## Swit
 	esac
 	@echo "Switching tenant model to '$(TENANT_MODEL)'..."
 	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=gateway apply
-	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api apply
+	helmfile -f helmfile/helmfile.yaml.gotmpl -e $(HELMFILE_ENV) -l component=api apply --include-needs
 	@echo "OK: tenant model switched to '$(TENANT_MODEL)' (same AuthConfig name replaces the policy; old-model tokens are rejected at the gateway)"
 
 .PHONY: rotate-wristband-key
@@ -1129,8 +1129,18 @@ validate-embedded-postgres-tls: check-helm check-helmfile ## Validate shared Pos
 		certificate=$$(printf '%s\n' "$$out" | extract_doc Certificate hyperfleet-postgresql); \
 		echo "$$certificate" | grep -Eq '^  secretName: hyperfleet-postgresql-tls$$' \
 			|| { echo "ERROR ($$env): shared PostgreSQL certificate is missing"; exit 1; }; \
+		printf '%s\n' "$$deployment" | bash scripts/check-postgres-tls-volume.sh hyperfleet-postgresql-tls \
+			|| { echo "ERROR ($$env): shared PostgreSQL does not mount its issued TLS Secret"; exit 1; }; \
 		echo "OK: $$env uses shared PostgreSQL with verified TLS"; \
 	 done
+
+.PHONY: test-postgres-tls-volume
+test-postgres-tls-volume: ## Test the PostgreSQL TLS volume validation
+	@bash scripts/test-postgres-tls-volume.sh
+
+.PHONY: test-switch-tenant-model
+test-switch-tenant-model: ## Verify tenant switching includes the API's dependencies
+	@bash scripts/test-switch-tenant-model.sh
 
 .PHONY: validate-fixture-entities
 validate-fixture-entities: check-helmfile ## Validate E2E fixture entities, Sentinels and non-E2E isolation
@@ -1149,6 +1159,8 @@ ci-dry-run: ci-validate ## Ci dry-run: ci-validate + test GKE policy modes + val
 	$(MAKE) validate-desire-delivery
 	$(MAKE) validate-tenant-claims
 	$(MAKE) validate-embedded-postgres-tls
+	$(MAKE) test-postgres-tls-volume
+	$(MAKE) test-switch-tenant-model
 	$(MAKE) validate-fixture-entities
 	$(MAKE) validate-postgres-wiring
 	$(MAKE) test-chart-ref

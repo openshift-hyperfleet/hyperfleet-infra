@@ -62,7 +62,11 @@ The OCI external-dns addon is disabled by default. It uses instance principals o
 
 `HELMFILE_ENV` defaults to `gcp` if not set.
 
-In `gcp` and `e2e-gcp`, the API's built-in PostgreSQL serves a certificate from the namespace CA. The `hyperfleet-gateway` release issues it with cert-manager. The API connects at `sslmode=verify-full` with that Secret's `ca.crt`. `kind` and `e2e-kind` keep the chart's dev opt-down (ADR-0033). The server still accepts plaintext connections: only the clients enforce TLS. After a renewal, the API chart's `tls-reload` container reloads PostgreSQL without a restart.
+All four environments use an infra-owned PostgreSQL instance shared by the API and Desire Store, with separate databases and roles. The `hyperfleet-gateway` release issues the server certificate from the namespace CA, and both clients verify it with `sslmode=verify-full`; the kind environments no longer use the database TLS dev opt-down. The PostgreSQL server still accepts plaintext connections: the clients enforce TLS. A sidecar reloads the server certificate after renewal.
+
+The shared database is ephemeral by default, with optional persistence through Helmfile's `postgres.persistence` values. Its fixed credentials and the database itself are intended only for development and E2E, not production. Redis remains the adapter-to-applier delivery path.
+
+**Upgrade warning:** Existing data in the API's former embedded PostgreSQL is **not migrated** to the shared database. Back up and arrange a migration before upgrading an environment if that data is needed; applying the new configuration starts the API against a different database.
 
 ### E2E fixture entities
 
@@ -286,11 +290,14 @@ Every `e2e-<19 digits>` name in `hcm-hyperfleet` belongs to
 
 | Target | Description |
 | -------- | ------------- |
-| `make ci-dry-run` | `ci-validate` + `test-terraform-network-policy` + `validate-network-policies` + `validate-namespace-cleaner` + `test-namespace-cleaner` + `validate-desire-delivery` + `validate-embedded-postgres-tls` + `validate-fixture-entities` |
+| `make ci-dry-run` | Run `ci-validate`, Terraform network policy tests, chart render validations, script tests, PostgreSQL wiring checks, and chart-ref tests |
 | `make test-namespace-cleaner` | Run the namespace-cleaner script against stub `kubectl` and `curl`; check that orphans of deleted E2E run namespaces are deleted and that live, Terminating and non-E2E resources are kept (part of `ci-dry-run`) |
 | `make validate-fixture-entities` | Render API, Sentinel and gateway configuration for every environment; check fixture isolation, entity metadata, adapter matching and Sentinel owner references (part of `ci-dry-run`) |
 | `make validate-desire-delivery` | Render the remote adapters (the `desire-store-client` releases), Redis and the applier for every environment; fail if a remote adapter transport is not remote with `target_cluster` set to the namespace, or if the Redis NetworkPolicy does not admit the adapter (part of `ci-dry-run`) |
-| `make validate-embedded-postgres-tls` | Render the API and gateway releases for every environment; fail if `gcp` or `e2e-gcp` does not serve and verify the issued `hyperfleet-api-postgresql-tls` certificate, or if `kind` or `e2e-kind` loses the dev opt-down. Also catches a stale `API_CHART_REF` (part of `ci-dry-run`) |
+| `make validate-embedded-postgres-tls` | Render the API, gateway and shared PostgreSQL releases for every environment; check verified API TLS, the issued and mounted PostgreSQL certificate Secret, and removal of the embedded database (part of `ci-dry-run`) |
+| `make test-postgres-tls-volume` | Test that PostgreSQL TLS volume validation rejects a wrong or missing Secret (part of `ci-dry-run`) |
+| `make test-switch-tenant-model` | Check that the tenant-model switch applies the API with its dependencies (part of `ci-dry-run`) |
+| `make validate-postgres-wiring` | Render and check shared PostgreSQL dependencies, Secrets, application settings and optional persistence across environments (part of `ci-dry-run`) |
 | `make ci-test` | `install-terraform` + `get-credentials` + `install-priority-classes` + `install-desire-delivery` + `health-check-desire-delivery`. Run with `HELMFILE_ENV=e2e-gcp`: the default `gcp` needs Terraform-generated values |
 | `make ci-cleanup` | `uninstall-desire-delivery` + `destroy-terraform`. Run with `HELMFILE_ENV=e2e-gcp`, like `ci-test` |
 | `make ci-tf-env CI_ID=<id>` | Render `envs/gke/ci-<id>.tfvars` and `.tfbackend` for an ephemeral CI cluster from `ci.tfvars.template` and `ci.tfbackend.template` |
