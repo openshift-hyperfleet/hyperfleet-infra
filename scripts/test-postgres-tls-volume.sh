@@ -3,13 +3,18 @@ set -euo pipefail
 
 check=scripts/check-postgres-tls-volume.sh
 expected=hyperfleet-postgresql-tls
+data_mount='            - name: data
+              mountPath: /var/lib/postgresql/data'
+tls_mount='            - name: tls
+              mountPath: /etc/postgresql/tls
+              readOnly: true'
 
-# One rendered PostgreSQL Deployment: the tls pod volume references the issued
-# Secret, and both the postgresql container and the tls-reload sidecar mount
-# it. Every mutation below must be rejected; the sidecar's identical mount in
-# particular must not satisfy the postgresql mount check.
+# $1: secretName wired into the tls pod volume; $2: volumeMounts of the
+# postgresql container. The tls-reload sidecar mirrors the rendered template
+# and mounts tls too, so a checker that matches any container's mount cannot
+# pass these cases on the sidecar alone.
 fixture() {
-  cat <<'EOF'
+  cat <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -20,49 +25,54 @@ spec:
       containers:
         - name: postgresql
           env:
-            - name: POSTGRES_DB
-              value: hyperfleet
+            - name: SECRET_NAME
+              value: $expected
           volumeMounts:
-            - name: data
-              mountPath: /var/lib/postgresql/data
-            - name: tls
-              mountPath: /etc/postgresql/tls
-              readOnly: true
+$2
         - name: tls-reload
+          env:
+            - name: SECRET_NAME
+              value: $expected
           volumeMounts:
-            - name: tls
-              mountPath: /etc/postgresql/tls
-              readOnly: true
+$tls_mount
       volumes:
         - name: other
           secret:
-            secretName: hyperfleet-postgresql-tls
+            secretName: $expected
         - name: tls
           secret:
-            secretName: hyperfleet-postgresql-tls
+            secretName: $1
             defaultMode: 0640
+        - name: init
+          configMap:
+            name: hyperfleet-postgresql-init
 EOF
 }
 
-# Mutate the fixture structurally with the yq expression and require the
-# checker to reject the result (its expected-vs-got error goes to stderr).
-reject() {
-  local description=$1 expression=$2
-  if fixture | yq "$expression" | bash "$check" "$expected" 2>/dev/null; then
-    echo "ERROR: PostgreSQL TLS volume validation accepted $description" >&2
-    exit 1
-  fi
-}
+postgresql_mounts="$data_mount
+$tls_mount"
 
-fixture | bash "$check" "$expected"
-reject 'the wrong Secret' \
-  '(.spec.template.spec.volumes[] | select(.name == "tls") | .secret.secretName) = "wrong-tls"'
-reject 'a missing tls volume' \
-  'del(.spec.template.spec.volumes[] | select(.name == "tls"))'
-reject 'a non-Secret tls volume' \
-  '(.spec.template.spec.volumes[] | select(.name == "tls") | .secret) = null'
-reject 'a missing postgresql TLS mount' \
-  'del(.spec.template.spec.containers[] | select(.name == "postgresql") | .volumeMounts[] | select(.name == "tls"))'
-reject 'a postgresql TLS mount at the wrong path' \
-  '(.spec.template.spec.containers[] | select(.name == "postgresql") | .volumeMounts[] | select(.name == "tls") | .mountPath) = "/wrong/postgresql/tls"'
+fixture "$expected" "$postgresql_mounts" | bash "$check" "$expected"
+if fixture wrong-tls "$postgresql_mounts" | bash "$check" "$expected"; then
+  echo 'ERROR: PostgreSQL TLS volume validation accepted the wrong Secret' >&2
+  exit 1
+fi
+if fixture "$expected" "$postgresql_mounts" | sed 's/^        - name: tls$/        - name: not-tls/' | bash "$check" "$expected"; then
+  echo 'ERROR: PostgreSQL TLS volume validation accepted a missing TLS volume' >&2
+  exit 1
+fi
+if fixture "$expected" "$postgresql_mounts" | sed 's/^          secret:$/          configMap:/' | bash "$check" "$expected"; then
+  echo 'ERROR: PostgreSQL TLS volume validation accepted a non-Secret volume' >&2
+  exit 1
+fi
+if fixture "$expected" "$data_mount" | bash "$check" "$expected"; then
+  echo 'ERROR: PostgreSQL TLS volume validation passed without the postgresql TLS mount' >&2
+  exit 1
+fi
+if fixture "$expected" "$data_mount
+            - name: tls
+              mountPath: /wrong/postgresql/tls" | bash "$check" "$expected"; then
+  echo 'ERROR: PostgreSQL TLS volume validation accepted a wrong mount path' >&2
+  exit 1
+fi
 echo 'OK: PostgreSQL TLS volume validation rejects incorrect Secrets and missing mounts'

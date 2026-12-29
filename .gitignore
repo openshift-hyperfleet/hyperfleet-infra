@@ -40,9 +40,6 @@ terraform.rc
 # Generated Helm values (from tf-helm-values)
 .generated/
 
-# Provisioned tools (make check-yq downloads yq here when missing)
-.bin/
-
 # IDE
 .idea/
 .vscode/

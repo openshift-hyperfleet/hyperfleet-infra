@@ -748,39 +748,6 @@ check-jq: ## Verify jq is installed
 	@command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is not installed. Install with: brew install jq"; exit 1; }
 	@echo "OK: jq found"
 
-# yq v4 for render validation. UBI9 ships no yq package (and the EPEL one is
-# the incompatible kislyuk build), and the Prow build-root image is built from
-# ci/tools/Dockerfile on main only after merge, so check-yq provisions the
-# pinned build into .bin when no mikefarah yq is on PATH. macOS developers
-# install it once with brew instead.
-YQ_VERSION ?= v4.55.1
-YQ_SHA256_AMD64 ?= 9712220c831772cd6f82598900dafb30542ba525d0345d8b0b7eda5fe7bd12ee
-YQ_SHA256_ARM64 ?= 8c6ab9c3986a59dc25ae18ae26218e06f8195539879057cc1455acaaf197e9c0
-
-# Provisioned tools (see YQ_VERSION above) take precedence over PATH.
-export PATH := $(CURDIR)/.bin:$(PATH)
-
-.PHONY: check-yq
-check-yq: ## Verify yq v4 (mikefarah/yq) is installed; provision the pinned build on Linux when missing
-	@if command -v yq >/dev/null 2>&1 && yq --version | grep -q 'mikefarah/yq'; then \
-		echo "OK: yq found"; \
-		exit 0; \
-	fi; \
-	case "$$(uname -s)-$$(uname -m)" in \
-		Linux-x86_64) arch=amd64; sha256='$(YQ_SHA256_AMD64)' ;; \
-		Linux-aarch64|Linux-arm64) arch=arm64; sha256='$(YQ_SHA256_ARM64)' ;; \
-		*) echo "ERROR: yq v4 (https://github.com/mikefarah/yq) is required. Install with: brew install yq"; exit 1 ;; \
-	esac; \
-	mkdir -p .bin; \
-	curl -fsSL -o .bin/yq.tar.gz "https://github.com/mikefarah/yq/releases/download/$(YQ_VERSION)/yq_linux_$${arch}.tar.gz" \
-		&& echo "$${sha256}  .bin/yq.tar.gz" | sha256sum -c - \
-		&& tar -xzf .bin/yq.tar.gz -C .bin "./yq_linux_$${arch}" \
-		&& mv ".bin/yq_linux_$${arch}" .bin/yq \
-		&& chmod +x .bin/yq \
-		&& rm .bin/yq.tar.gz \
-		|| { echo "ERROR: provisioning yq $(YQ_VERSION) failed"; exit 1; }; \
-	echo "OK: yq $(YQ_VERSION) provisioned to .bin/yq"
-
 .PHONY: check-container-tool
 check-container-tool: ## Verify podman or docker is installed
 	@[ -n "$(CONTAINER_TOOL)" ] || { echo "ERROR: podman or docker is not installed. Install one, or set CONTAINER_TOOL"; exit 1; }
@@ -1121,7 +1088,7 @@ validate-tenant-claims: check-helm check-helmfile ## Validate that tenant claims
 
 # Every environment uses the infra-owned PostgreSQL server with verified TLS.
 .PHONY: validate-embedded-postgres-tls
-validate-embedded-postgres-tls: check-helm check-helmfile check-yq ## Validate shared PostgreSQL TLS and API database wiring in every environment
+validate-embedded-postgres-tls: check-helm check-helmfile ## Validate shared PostgreSQL TLS and API database wiring in every environment
 	@echo "Validating shared PostgreSQL TLS render..."
 	@set -eu; \
 	generated=$$(mktemp -d); \
@@ -1130,6 +1097,14 @@ validate-embedded-postgres-tls: check-helm check-helmfile check-yq ## Validate s
 	scripts/prepare-helmfile-render-inputs.sh --generated-dir "$$generated" \
 		--rabbitmq-namespace "$$namespace_prefix-kind"; \
 	export GENERATED_RABBITMQ_DIR="$$generated/rabbitmq" GENERATED_DIR="$$generated/terraform"; \
+	extract_doc() { \
+		awk -v kind="$$1" -v name="$$2" ' \
+			/^---/ { if (kind_seen && name_seen) printf "%s", doc; doc = ""; kind_seen = 0; name_seen = 0; next } \
+			{ doc = doc $$0 "\n" } \
+			$$0 == "kind: " kind { kind_seen = 1 } \
+			$$0 == "  name: " name { name_seen = 1 } \
+			END { if (kind_seen && name_seen) printf "%s", doc }'; \
+	}; \
 	NAMESPACE=$$namespace_prefix RUN_ID=$$namespace_prefix OIDC_ISSUER_MODE=mock OIDC_ISSUER_URL= helmfile -f helmfile/helmfile.yaml.gotmpl -e e2e-kind repos >/dev/null \
 		|| { echo "ERROR: Helmfile repository setup failed"; exit 1; }; \
 	for env in e2e-kind e2e-gcp kind gcp; do \
@@ -1139,19 +1114,19 @@ validate-embedded-postgres-tls: check-helm check-helmfile check-yq ## Validate s
 		export NAMESPACE=$$ns RUN_ID=$$ns OIDC_ISSUER_MODE=$$mode OIDC_ISSUER_URL=$$url; \
 		out=$$(helmfile -f helmfile/helmfile.yaml.gotmpl -e $$env -l name=hyperfleet-api -l name=hyperfleet-gateway -l name=hyperfleet-postgresql template --skip-deps) \
 			|| { echo "ERROR: Helmfile PostgreSQL TLS template failed for $$env"; exit 1; }; \
-		config=$$(printf '%s\n' "$$out" | yq 'select(.kind == "ConfigMap" and .metadata.name == "hyperfleet-api-config")'); \
+		config=$$(printf '%s\n' "$$out" | extract_doc ConfigMap hyperfleet-api-config); \
 		echo "$$config" | grep -Eq '^ +mode: verify-full$$' \
 			|| { echo "ERROR ($$env): the API must verify PostgreSQL TLS"; exit 1; }; \
 		echo "$$config" | grep -Eq '^ +dev_opt_down: false$$' \
 			|| { echo "ERROR ($$env): the API config must not enable the database TLS opt-down"; exit 1; }; \
-		[ -z "$$(printf '%s\n' "$$out" | yq 'select(.kind == "Deployment" and .metadata.name == "hyperfleet-api-postgresql")')" ] \
+		[ -z "$$(printf '%s\n' "$$out" | extract_doc Deployment hyperfleet-api-postgresql)" ] \
 			|| { echo "ERROR ($$env): the API still renders its embedded PostgreSQL"; exit 1; }; \
-		deployment=$$(printf '%s\n' "$$out" | yq 'select(.kind == "Deployment" and .metadata.name == "hyperfleet-postgresql")'); \
+		deployment=$$(printf '%s\n' "$$out" | extract_doc Deployment hyperfleet-postgresql); \
 		echo "$$deployment" | grep -q 'ssl=on' \
 			|| { echo "ERROR ($$env): shared PostgreSQL does not enable TLS"; exit 1; }; \
 		echo "$$deployment" | grep -q 'name: tls-reload' \
 			|| { echo "ERROR ($$env): shared PostgreSQL TLS reload sidecar is missing"; exit 1; }; \
-		certificate=$$(printf '%s\n' "$$out" | yq 'select(.kind == "Certificate" and .metadata.name == "hyperfleet-postgresql")'); \
+		certificate=$$(printf '%s\n' "$$out" | extract_doc Certificate hyperfleet-postgresql); \
 		echo "$$certificate" | grep -Eq '^  secretName: hyperfleet-postgresql-tls$$' \
 			|| { echo "ERROR ($$env): shared PostgreSQL certificate is missing"; exit 1; }; \
 		printf '%s\n' "$$deployment" | bash scripts/check-postgres-tls-volume.sh hyperfleet-postgresql-tls \
@@ -1160,7 +1135,7 @@ validate-embedded-postgres-tls: check-helm check-helmfile check-yq ## Validate s
 	 done
 
 .PHONY: test-postgres-tls-volume
-test-postgres-tls-volume: check-yq ## Test the PostgreSQL TLS volume validation
+test-postgres-tls-volume: ## Test the PostgreSQL TLS volume validation
 	@bash scripts/test-postgres-tls-volume.sh
 
 .PHONY: test-switch-tenant-model
@@ -1172,7 +1147,7 @@ validate-fixture-entities: check-helmfile ## Validate E2E fixture entities, Sent
 	@./scripts/validate-fixture-entities.sh
 
 .PHONY: validate-postgres-wiring
-validate-postgres-wiring: check-helmfile check-yq ## Validate shared PostgreSQL wiring in every Helmfile environment
+validate-postgres-wiring: check-helmfile ## Validate shared PostgreSQL wiring in every Helmfile environment
 	@bash scripts/validate-postgres-wiring.sh
 
 .PHONY: ci-dry-run

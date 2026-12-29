@@ -29,7 +29,6 @@ Two message broker backends are supported:
 
 - `helm` + [`helm-git` plugin](https://github.com/aslafy-z/helm-git) + [`helm-diff` plugin](https://github.com/databus23/helm-diff)
 - `helmfile`
-- `yq` v4 ([mikefarah/yq](https://github.com/mikefarah/yq)) for render validation
 - `kubectl` with a configured context
 
 ```bash

@@ -52,23 +52,13 @@ for environment in kind gcp e2e-kind e2e-gcp; do
   fi
 
   helmfile "${state[@]}" -e "$environment" -l name=hyperfleet-desire-store template --skip-deps > "$tmp/store"
-  # All string values under the migration init containers and the runtime
-  # containers, extracted structurally so the credential Secret names cannot
-  # cross over between them.
-  init_strings=$(
-    yq 'select(.kind == "Deployment") | .spec.template.spec.initContainers[]? | .. | select(tag == "!!str")' "$tmp/store"
-  )
-  runtime_strings=$(
-    yq 'select(.kind == "Deployment") | .spec.template.spec.containers[]? | .. | select(tag == "!!str")' "$tmp/store"
-  )
-  grep -qx 'migrate' <<<"$init_strings" \
-    || { echo "ERROR: $environment Desire Store migration init container is missing" >&2; exit 1; }
-  grep -qx 'hyperfleet-desire-store-migrate' <<<"$init_strings" \
-    || { echo "ERROR: $environment Desire Store migration credentials are not wired" >&2; exit 1; }
-  grep -qx 'hyperfleet-desire-store-db' <<<"$runtime_strings" \
-    || { echo "ERROR: $environment Desire Store runtime credentials are not wired" >&2; exit 1; }
-  if grep -qx 'hyperfleet-desire-store-migrate' <<<"$runtime_strings" || \
-    grep -qx 'hyperfleet-desire-store-db' <<<"$init_strings"; then
+  awk '/^      initContainers:/{in_init=1; next} /^      containers:/{in_init=0} in_init' "$tmp/store" > "$tmp/migration"
+  awk '/^      containers:/{in_runtime=1; next} /^      volumes:/{in_runtime=0} in_runtime' "$tmp/store" > "$tmp/runtime"
+  grep -q 'name: migrate' "$tmp/migration"
+  grep -q 'name: "hyperfleet-desire-store-migrate"' "$tmp/migration"
+  grep -q 'name: "hyperfleet-desire-store-db"' "$tmp/runtime"
+  if grep -q 'name: "hyperfleet-desire-store-migrate"' "$tmp/runtime" || \
+    grep -q 'name: "hyperfleet-desire-store-db"' "$tmp/migration"; then
     echo "ERROR: $environment Desire Store runtime and migration credentials overlap" >&2
     exit 1
   fi
@@ -80,20 +70,14 @@ for environment in kind gcp e2e-kind e2e-gcp; do
   grep -q 'name: hyperfleet-postgresql-ingress' "$tmp/postgres"
   grep -q 'app.kubernetes.io/instance: hyperfleet-api' "$tmp/postgres"
   grep -q 'app.kubernetes.io/instance: hyperfleet-desire-store' "$tmp/postgres"
-  init_sql=$(
-    yq 'select(.kind == "ConfigMap" and .metadata.name == "hyperfleet-postgresql-init") | .data["init.sql"]' "$tmp/postgres"
-  )
-  grep -q 'CREATE DATABASE desire_store CONNECTION LIMIT 20' <<<"$init_sql"
-  grep -q 'CREATE ROLE hyperfleet LOGIN' <<<"$init_sql"
-  grep -q 'ALTER SCHEMA public OWNER TO hyperfleet' <<<"$init_sql"
+  grep -q 'CREATE DATABASE desire_store CONNECTION LIMIT 20' "$tmp/postgres"
+  grep -q 'CREATE ROLE hyperfleet LOGIN' "$tmp/postgres"
+  grep -q 'ALTER SCHEMA public OWNER TO hyperfleet' "$tmp/postgres"
   grep -q 'ssl=on' "$tmp/postgres"
   grep -q 'name: tls-reload' "$tmp/postgres"
-  postgres_container=$(
-    yq 'select(.kind == "Deployment" and .metadata.name == "hyperfleet-postgresql") | .spec.template.spec.containers[] | select(.name == "postgresql")' "$tmp/postgres"
-  )
-  grep -q 'tcpSocket:' <<<"$postgres_container" \
-    || { echo "ERROR: $environment PostgreSQL liveness probe is not tcpSocket" >&2; exit 1; }
-  if grep -Eq 'psql|pg_isready' <<<"$postgres_container"; then
+  awk '/^        - name: postgresql$/{in_postgres=1} /^        - name: tls-reload$/{in_postgres=0} in_postgres' "$tmp/postgres" > "$tmp/postgres-container"
+  grep -q 'tcpSocket:' "$tmp/postgres-container"
+  if grep -q 'psql\|pg_isready' "$tmp/postgres-container"; then
     echo "ERROR: $environment runs a database probe inside the PostgreSQL container" >&2
     exit 1
   fi
