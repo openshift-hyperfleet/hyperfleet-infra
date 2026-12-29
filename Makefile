@@ -208,7 +208,7 @@ KIND_CONFIG ?= scripts/kind-config.yaml
 # Cilium as the sole CNI, providing both pod networking and policy enforcement.
 # GKE gets enforcement via Dataplane V2 or Calico (see terraform/modules/cluster/gke),
 # though its managed Cilium build may differ in version/config from this pinned chart.
-CILIUM_VERSION   ?= 1.20.1
+CILIUM_VERSION   ?= 1.20.6
 CILIUM_NAMESPACE ?= kube-system
 
 .PHONY: create-kind-cluster
