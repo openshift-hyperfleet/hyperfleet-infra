@@ -748,12 +748,38 @@ check-jq: ## Verify jq is installed
 	@command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is not installed. Install with: brew install jq"; exit 1; }
 	@echo "OK: jq found"
 
+# yq v4 for render validation. UBI9 ships no yq package (and the EPEL one is
+# the incompatible kislyuk build), and the Prow build-root image is built from
+# ci/tools/Dockerfile on main only after merge, so check-yq provisions the
+# pinned build into .bin when no mikefarah yq is on PATH. macOS developers
+# install it once with brew instead.
+YQ_VERSION ?= v4.55.1
+YQ_SHA256_AMD64 ?= 9712220c831772cd6f82598900dafb30542ba525d0345d8b0b7eda5fe7bd12ee
+YQ_SHA256_ARM64 ?= 8c6ab9c3986a59dc25ae18ae26218e06f8195539879057cc1455acaaf197e9c0
+
+# Provisioned tools (see YQ_VERSION above) take precedence over PATH.
+export PATH := $(CURDIR)/.bin:$(PATH)
+
 .PHONY: check-yq
-check-yq: ## Verify yq v4 (mikefarah/yq) is installed
-	@command -v yq >/dev/null 2>&1 || { echo "ERROR: yq is not installed. Install with: brew install yq"; exit 1; }
-	@yq --version | grep -q 'mikefarah/yq' \
-		|| { echo "ERROR: yq v4 (https://github.com/mikefarah/yq) is required, found: $$(yq --version)"; exit 1; }
-	@echo "OK: yq found"
+check-yq: ## Verify yq v4 (mikefarah/yq) is installed; provision the pinned build on Linux when missing
+	@if command -v yq >/dev/null 2>&1 && yq --version | grep -q 'mikefarah/yq'; then \
+		echo "OK: yq found"; \
+		exit 0; \
+	fi; \
+	case "$$(uname -s)-$$(uname -m)" in \
+		Linux-x86_64) arch=amd64; sha256='$(YQ_SHA256_AMD64)' ;; \
+		Linux-aarch64|Linux-arm64) arch=arm64; sha256='$(YQ_SHA256_ARM64)' ;; \
+		*) echo "ERROR: yq v4 (https://github.com/mikefarah/yq) is required. Install with: brew install yq"; exit 1 ;; \
+	esac; \
+	mkdir -p .bin; \
+	curl -fsSL -o .bin/yq.tar.gz "https://github.com/mikefarah/yq/releases/download/$(YQ_VERSION)/yq_linux_$${arch}.tar.gz" \
+		&& echo "$${sha256}  .bin/yq.tar.gz" | sha256sum -c - \
+		&& tar -xzf .bin/yq.tar.gz -C .bin "./yq_linux_$${arch}" \
+		&& mv ".bin/yq_linux_$${arch}" .bin/yq \
+		&& chmod +x .bin/yq \
+		&& rm .bin/yq.tar.gz \
+		|| { echo "ERROR: provisioning yq $(YQ_VERSION) failed"; exit 1; }; \
+	echo "OK: yq $(YQ_VERSION) provisioned to .bin/yq"
 
 .PHONY: check-container-tool
 check-container-tool: ## Verify podman or docker is installed
