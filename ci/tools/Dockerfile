@@ -23,6 +23,9 @@ ARG HELMFILE_SHA256=96e342ff19a45c2e36371f93cf6264f3ef285bbde0fc363e56cb53bdef3d
 ARG SHELLCHECK_VERSION=v0.10.0
 # ShellCheck publishes no checksum asset; this hash was computed from the archive.
 ARG SHELLCHECK_SHA256=6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
+ARG YQ_VERSION=v4.55.1
+# yq publishes no standard checksum asset; this hash was computed from the archive.
+ARG YQ_SHA256=9712220c831772cd6f82598900dafb30542ba525d0345d8b0b7eda5fe7bd12ee
 RUN curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip" \
     && echo "${TERRAFORM_SHA256}  /tmp/terraform.zip" | sha256sum -c - \
     && unzip /tmp/terraform.zip terraform -d /usr/local/bin \
@@ -38,6 +41,11 @@ RUN curl -fsSL -o /tmp/terraform.zip "https://releases.hashicorp.com/terraform/$
     && curl -fsSL -o /tmp/shellcheck.tar.xz "https://github.com/koalaman/shellcheck/releases/download/${SHELLCHECK_VERSION}/shellcheck-${SHELLCHECK_VERSION}.linux.x86_64.tar.xz" \
     && echo "${SHELLCHECK_SHA256}  /tmp/shellcheck.tar.xz" | sha256sum -c - \
     && tar --no-same-owner -xJf /tmp/shellcheck.tar.xz -C /usr/local/bin --strip-components=1 "shellcheck-${SHELLCHECK_VERSION}/shellcheck" \
+    && curl -fsSL -o /tmp/yq.tar.gz "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64.tar.gz" \
+    && echo "${YQ_SHA256}  /tmp/yq.tar.gz" | sha256sum -c - \
+    && tar --no-same-owner -xzf /tmp/yq.tar.gz -C /usr/local/bin ./yq_linux_amd64 \
+    && mv /usr/local/bin/yq_linux_amd64 /usr/local/bin/yq \
+    && chmod 755 /usr/local/bin/yq \
     && rm -rf /tmp/*
 
 ENV HOME=/tmp/helm-home \
@@ -89,6 +97,7 @@ RUN terraform version \
     && helm plugin list | grep -q '^helm-git' \
     && helm diff version \
     && shellcheck --version \
+    && yq --version \
     && gcloud --version \
     && gke-gcloud-auth-plugin --version \
     && mkdir -p "${HELM_CACHE_HOME}" "${HELM_CONFIG_HOME}" "${HELM_DATA_HOME}" \
