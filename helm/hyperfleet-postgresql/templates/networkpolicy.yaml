@@ -1,0 +1,25 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: hyperfleet-postgresql-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hyperfleet-postgresql
+      app.kubernetes.io/instance: hyperfleet-postgresql
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: hyperfleet-api
+              app.kubernetes.io/instance: hyperfleet-api
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: hyperfleet-desire-store
+              app.kubernetes.io/instance: hyperfleet-desire-store
+      ports:
+        - protocol: TCP
+          port: 5432
